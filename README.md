@@ -23,9 +23,20 @@ hostname / uptime / distro, and accelerator count / name / memory /
 family / type. Signatures, return shapes, and error semantics are
 contract; changes to them wait for a major bump.
 
-Every probe is a pure read — an `open`/`read`/`close` over `/proc` or
-`/sys`, a `uname`/`sysinfo` syscall, or (on x86) the `cpuid`
-instruction. No process is ever spawned and no file is ever written.
+A probe reads a file (under `/proc` or `/sys`, or `/etc/os-release`),
+makes a `uname`/`sysinfo` syscall, or (on x86) runs the `cpuid`
+instruction. The first `gpu` probe runs ai-hwaccel's detection, which
+also looks for device nodes in `/dev` and for the files that mark a
+container. In a Kubernetes pod it reads the environment variable
+`NVIDIA_VISIBLE_DEVICES` and the file that holds the pod's namespace,
+though no mihi probe returns either. On AGNOS it asks the kernel with
+`gpu_caps`. No process is ever spawned and no file is ever written.
+[SECURITY.md](SECURITY.md) names the paths.
+
+On AGNOS the first `gpu` probe does more than read: the kernel also
+reserves and clears its two blit buffers, if nothing has blitted yet.
+The screen does not change.
+
 Probes fill buffers you supply, so you own the lifetime — the one
 exception is the accelerator registry behind the `gpu` probes, a
 process-lifetime singleton mihi owns and never frees (see
@@ -33,8 +44,9 @@ process-lifetime singleton mihi owns and never frees (see
 consumer's job; mihi returns raw values.
 
 Both Linux and AGNOS are supported targets — on AGNOS the probes that
-would need procfs read the kernel's `sysinfo` struct or CPUID instead,
-which is a separate code path rather than a fallback chain.
+would need procfs or sysfs ask the kernel (`sysinfo`, `gpu_caps`) or
+CPUID instead, which is a separate code path rather than a fallback
+chain.
 
 ## Build
 
@@ -42,7 +54,7 @@ which is a separate code path rather than a fallback chain.
 cyrius deps                                        # resolve stdlib + deps
 cyrius build programs/smoke.cyr build/mihi-smoke   # smoke binary
 ./build/mihi-smoke                                 # prints the full fact set, exit 0
-cyrius test tests/mihi.tcyr                        # 143 assertions
+cyrius test tests/mihi.tcyr                        # the test suite
 ```
 
 ## Consume

@@ -160,4 +160,4 @@ bench_batch_stop(b_host, 100000);
 bench_report(b_host);
 
 println("=== probe_paths done ===");
-syscall(60, 0);
+syscall(SYS_EXIT, 0);

@@ -1,17 +1,19 @@
 # mihi/gpu — accelerator identity probes.
 #
 # Wraps ai-hwaccel's no-exec detection surface (contract introduced in
-# 2.2.5; pinned at 2.5.5) so mihi consumers can list local GPUs /
+# 2.2.5; pinned at 2.6.0) so mihi consumers can list local GPUs /
 # NPUs / TPUs / ASICs without spawning processes.
 # registry_detect_no_exec() is registry_detect_with_opts(
 # builder_native(), 0): it drops the two backends that find nothing
 # without a tool (CUDA, Intel oneAPI — backend_needs_exec()) and runs
 # every other detector with allow_exec 0, which skips each vendor-tool
-# run. So mihi's "probes are pure reads" rule is preserved end-to-end.
+# run. So mihi's "probes are pure reads" rule is preserved end-to-end,
+# but for one effect inside the AGNOS kernel (below).
 # See docs/sources.md Slice E + ai-hwaccel/src/registry.cyr for the
 # no-exec contract.
 #
-# Sources of truth (all sysfs/syscall — no subprocess):
+# Sources of truth (sysfs, procfs, device nodes or a syscall — no
+# subprocess):
 #   - ROCm:       /sys/class/drm/card*/device/mem_info_vram_total
 #   - Vulkan:     /sys/class/drm/card*/device/{vendor,device} — NVIDIA
 #                 and Intel only; amdgpu cards are left to ROCm
@@ -26,21 +28,29 @@
 #                 /sys/devices/virtual/dmi/id/product_name
 #   - Cerebras:   a /dev/cerebras* node (fixed 44 GiB)
 #   - Graphcore:  a /dev/ipu* node (fixed 900 MiB)
-#   - Groq:       /dev/groq
-#   - Samsung NPU:/sys/class/misc/samsung_npu
-#   - MediaTek:   /sys/class/misc/mtk_apu
+#   - Groq:       PCI ID 1de0:0000 in /proc/bus/pci/devices, one per
+#                 card, else a /dev/groq* node (fixed 230 MiB each)
+#   - Samsung NPU:/sys/class/vision4linux/vertex10, /dev/vertex10
+#   - MediaTek:   /dev/apusys, /dev/mdlactl and their /sys/class nodes
+#   - AGNOS:      the kernel's gpu_caps syscall (#89), one record for the
+#                 one GPU it drives. AGNOS builds only. The first call
+#                 also has the kernel reserve and clear its two blit
+#                 buffers, as a first blit would; the screen is untouched.
 #   plus enrich_bandwidth/pcie/numa sysfs post-passes and the
-#   interconnect pass, minus its one tool run.
-# (ai-hwaccel 2.3.x also reserves BACKEND_AGNOS_GPU in the no-exec
-# mask, but ships no detector dispatch for it yet — no mihi behavior
-# change until upstream wires one.)
+#   interconnect pass, minus its one tool run. The PCIe pass does not read
+#   the link of a GPU that is asleep, because that read powers the GPU up
+#   (it did through ai-hwaccel 2.5.6, that is through mihi 1.3.2).
+#   The same call also reads what no mihi probe returns: block devices,
+#   DMI strings, the files that mark a container and, in a Kubernetes
+#   pod, the service account's namespace file and the environment
+#   variable NVIDIA_VISIBLE_DEVICES. docs/sources.md Slice E lists them.
 #
 # Cache model — DEPARTS from cpu/mem/kernel/host pattern.
 # Module-level singleton: first call to any mihi_gpu_* probe lazy-
 # initializes the registry via registry_detect_no_exec(); subsequent
 # calls are O(n) walks of the cached vec. Caller still doesn't
-# allocate; mihi owns the cache. On AGNOS-native this collapses to a
-# single read from the boot-info struct's accelerator manifest.
+# allocate; mihi owns the cache. On AGNOS the detection is one syscall
+# (gpu_caps, above); the cache works the same way.
 # Full justification (why the singleton doesn't violate "no caching
 # layer" or "no allocator dependency from probe internals"), the
 # alternatives considered, and the multi-threading caveat live in
@@ -53,29 +63,50 @@
 
 # Module-level cache. 0 = uninitialized; a non-zero pointer once
 # _mihi_gpu_ensure() has run registry_detect_no_exec() one time.
-# Never freed — the registry is process-lifetime data (matches the
-# boot-info-struct lifetime on AGNOS-native).
+# Never freed — the registry is process-lifetime data.
 var _mihi_gpu_registry = 0;
 
-# ai-hwaccel routes its detect-path diagnostics through `sakshi`, whose
-# default level is SK_INFO, and through 2.5.4 that meant
-# registry_detect_no_exec() wrote "detect: profiles=N" to the
-# consumer's stderr. mihi is a library, so it must neither write to a
-# consumer's stderr nor permanently reset a level the consumer chose:
-# clamp to SK_WARN across the one detect call, then restore the
-# caller's level. Since 2.5.5 ai-hwaccel also keeps its own threshold
-# (hwlog_set_level, SK_WARN by default) and logs only when both allow
-# it, so by default the clamp changes nothing; it does still cap a
-# consumer that raised ai-hwaccel's own level for this one call.
-# Process-local state, saved and put back — "probes are pure reads"
-# (no file/system mutation, no subprocess) is unaffected.
+# The registry lives on the freelist heap (lib/freelist.cyr), because it
+# has to outlive what a caller does with the ordinary one. ai-hwaccel
+# takes its memory from alloc(). Through 1.3.2 that was the caller's heap,
+# and since cyrius 6.7.19 it is the caller's allocation scope when one is
+# open (alloc_push). An alloc_reset(), or the end of such a scope, took
+# the registry back while _mihi_gpu_registry still pointed at it, and the
+# next mihi_gpu_* call crashed. Neither reaches freelist blocks.
+#
+# This is fl_allocator() with an alloc entry that zeroes: a block alloc()
+# hands out reads zero, a recycled freelist block does not, and the
+# detectors run on whatever the caller freed before.
+var _mihi_gpu_heap: i64[5];
+
+fn _mihi_gpu_heap_alloc(state, size): i64 { return fl_calloc(size); }
+
+fn _mihi_gpu_heap_open(): i64 {
+    var fl: i64 = fl_allocator();
+    var h: i64 = &_mihi_gpu_heap;
+    store64(h, &_mihi_gpu_heap_alloc);
+    store64(h + 8, allocator_realloc_fn(fl));
+    store64(h + 16, allocator_free_fn(fl));
+    store64(h + 24, allocator_reset_fn(fl));
+    store64(h + 32, allocator_state(fl));
+    return h;
+}
+
+# mihi leaves the process's log levels alone. ai-hwaccel logs its detect
+# pass through `sakshi`, but only when both sakshi's level and its own
+# threshold (hwlog_set_level, SK_WARN by default) allow it. So a consumer
+# sees detect's info and debug lines when it raises ai-hwaccel's threshold
+# itself, and not otherwise. That needs ai-hwaccel 2.5.5 or later. From
+# 1.2.2 to 1.3.2 mihi lowered sakshi's level to SK_WARN for this one call
+# and put it back, because ai-hwaccel 2.3.x to 2.5.4 wrote
+# "detect: profiles=N" to stderr at sakshi's default level.
 fn _mihi_gpu_ensure() {
-    var prev_level = 0;
     if (_mihi_gpu_registry == 0) {
-        prev_level = sakshi_get_level();
-        if (prev_level > SK_WARN) { sakshi_set_level(SK_WARN); }
+        # Refused once a thread has started, and inside 16 nested scopes.
+        # The registry then lives where the caller's own alloc() does.
+        var pushed: i64 = alloc_push(_mihi_gpu_heap_open());
         _mihi_gpu_registry = registry_detect_no_exec();
-        sakshi_set_level(prev_level);
+        if (pushed == 0) { alloc_pop(); }
     }
     return _mihi_gpu_registry;
 }
@@ -106,7 +137,9 @@ fn _mihi_gpu_profile(idx) {
 # detected via the no-exec backends. Excludes the synthetic CPU
 # profile. Lazy-initializes the registry on first call across the
 # whole gpu probe family.
-# Source: ai-hwaccel registry_detect_no_exec() with builder_no_exec().
+# A device ai-hwaccel lists but marks unavailable (a Groq card with no
+# driver, an AGNOS GPU whose memory the kernel does not report) counts.
+# Source: ai-hwaccel registry_detect_no_exec().
 fn mihi_gpu_count(): i64 {
     var r = _mihi_gpu_ensure();
     var profs = reg_profiles(r);
@@ -127,14 +160,16 @@ fn mihi_gpu_count(): i64 {
 
 # Returns the device name for accelerator `idx` as a cstring pointer
 # into ai-hwaccel's internal storage. Stable for process lifetime
-# (the registry is never freed — see file header). Returns 0 (null)
+# (the registry is never freed — see _mihi_gpu_heap above). Returns 0 (null)
 # if idx is out of range.
 # Source: profile_device_name, set by each detect_<backend> from the
 # sysfs node that names the device (e.g. /sys/class/drm/cardN/device/
 # product_name for ROCm, hardcoded vendor strings for the
 # fixed-identity NPU backends and for the no-exec Vulkan scan, which
 # names a card only by vendor: "NVIDIA GPU (Vulkan)" / "Intel GPU
-# (Vulkan)").
+# (Vulkan)"). On AGNOS it is made from the kernel's PCI vendor and tag:
+# "AMD Radeon (gfx90c/DCN2.1)", or "AGNOS GPU (<tag>)" for any vendor
+# but AMD.
 fn mihi_gpu_name(idx): cstring {
     var p = _mihi_gpu_profile(idx);
     if (p == 0) { return 0; }
@@ -152,6 +187,7 @@ fn mihi_gpu_name(idx): cstring {
 # reads no memory figure at all: an NVIDIA card is a fixed 4 GiB
 # estimate and an Intel GPU a fixed 2 GiB (shared, for the iGPU at
 # PCI 0000:00:02.0). Those two are placeholders, not measurements.
+# AGNOS: the VRAM the kernel reports, 0 when it reports none.
 fn mihi_gpu_memory_bytes(idx): i64 {
     var p = _mihi_gpu_profile(idx);
     if (p == 0) { return 0 - 1; }
@@ -177,8 +213,8 @@ fn mihi_gpu_family(idx): i64 {
 # Returns the precise accelerator-type tag (one of the ACCEL_* enum
 # variants from ai-hwaccel: ROCm, Vulkan, Metal, Apple NPU, Intel NPU,
 # AMD XDNA, TPU, Gaudi, Neuron, Qualcomm, Cerebras, Graphcore, Groq,
-# Samsung NPU, MediaTek APU — under the no-exec mask on Linux). Returns
-# 0 - 1 if idx is out of range.
+# Samsung NPU, MediaTek APU — under the no-exec mask on Linux — and
+# AGNOS GPU on AGNOS). Returns 0 - 1 if idx is out of range.
 # Source: profile_accel_type — set by each detect_<backend> at
 # profile_new() time.
 fn mihi_gpu_type(idx): i64 {

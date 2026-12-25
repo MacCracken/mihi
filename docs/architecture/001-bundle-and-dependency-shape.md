@@ -29,6 +29,10 @@ reaches it. The list is what mihi's own sources call directly: `src/`,
 `programs/`, `tests/` (`assert`) and `benches/` (`bench`). A leaf that only a
 dependency needs belongs to that dependency's sidecar, not here.
 
+`freelist` is in the list since 1.4.0, because `src/gpu.cyr` calls it. It is
+not in mihi's sidecar: `dist/ai-hwaccel.cyr`, which a consumer of the gpu
+probes has to include anyway, includes it.
+
 The verify seeds the sidecar with the `include "lib/<leaf>.cyr"` lines the
 bundled modules carry, then compiles and adds owners for whatever is still
 undefined. That is why `cpu.cyr`, `mem.cyr`, `kernel.cyr` and `host.cyr` each
@@ -46,8 +50,8 @@ full `lib/bayan.cyr` (json, toml, cyml, csv, base64, bigint, u128, yaml, pdf)
 is 641 KB; `dist/bayan-json.cyr` is the JSON part alone.
 
 `dist/ai-hwaccel.cyr` references ten `bayan_json_v_*` functions (seven before
-ai-hwaccel 2.5.5) and defines none. They sit in its `profile_from_json`
-deserialize path, which nothing in ai-hwaccel calls, so they are unreachable.
+ai-hwaccel 2.5.5, still ten at 2.6.0) and defines none. They sit in its
+`profile_from_json` deserialize path, which nothing in ai-hwaccel calls, so they are unreachable.
 ai-hwaccel declares bayan optional and leaves the names to a consumer that
 wants that path. mihi never calls it.
 
@@ -71,21 +75,21 @@ The rules that follow:
   `bayan-json.cyr`.
 - **Move the tag with the toolchain.** Use the bayan release whose own
   `cyrius` pin is mihi's (1.5.14 for 6.7.9). If none pins it exactly, use the
-  tag that cyrius folds into its stdlib (1.11.1 for 6.7.18, also the one
-  ai-hwaccel 2.5.5 pins). `cyrius deps` notes when ai-hwaccel's
-  optional bayan wants a different tag; mihi's root pin wins, and that is
-  fine.
+  tag that cyrius folds into its stdlib (1.11.7 for 6.7.24; ai-hwaccel
+  2.6.0 names 1.11.9, which needs cyrius 6.8.1). `cyrius deps` notes when
+  ai-hwaccel's optional bayan wants a different tag; mihi's root pin wins,
+  and that is fine.
 
 Expected warnings follow from this. mihi's own builds print no `undefined
 function` lines. A consumer that does not supply bayan prints the
-`bayan_json_v_*` warnings from `lib/ai-hwaccel.cyr` (ten at ai-hwaccel 2.5.5);
+`bayan_json_v_*` warnings from `lib/ai-hwaccel.cyr` (ten at ai-hwaccel 2.6.0);
 DCE removes them. A
 consumer must not add the bayan monolith to silence them.
 
 ## Windows-only names in the distlib report
 
 `cyrius distlib` compiles the bundle for six targets and reports `O_CLOEXEC`,
-`O_NONBLOCK` and `EINTR` as undefined on `x86_64-windows`. `src/io.cyr` uses
-them, and the Windows syscall table does not define them. mihi targets Linux and
-AGNOS only (Windows is out of scope in [`roadmap.md`](../development/roadmap.md)),
-so the warning is expected.
+`O_NONBLOCK`, `EINTR`, `sys_stat` and `sys_fstat` as undefined on
+`x86_64-windows`. `src/io.cyr` uses them, and the Windows syscall table does
+not define them. mihi targets Linux and AGNOS only (Windows is out of scope in
+[`roadmap.md`](../development/roadmap.md)), so the warning is expected.

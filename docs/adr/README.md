@@ -21,3 +21,4 @@ Decisions about mihi — what we chose, the context, and the consequences we acc
 
 - [0001 — Shared uts buffer for uname-backed probes](0001-shared-uts-buffer.md) — caller-supplied 390-byte buffer; one `uname(2)` serves four facts.
 - [0002 — gpu.cyr module-level singleton cache](0002-gpu-singleton-cache.md) — lazy process-lifetime registry from `ai-hwaccel::registry_detect_no_exec()`; departs from ADR 0001's caller-buffer rule because the accelerator registry isn't a flat buffer.
+- [0003 — A sixth `[lib]` module for the shared probe read](0003-shared-probe-read.md) — the one `/proc` + `/sys` read path in `io.cyr`: looped, bounded reads that tell a cut file from a whole one.

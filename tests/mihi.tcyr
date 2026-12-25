@@ -196,12 +196,22 @@ fn main() {
     # ----- cpu.cyr — mihi_cpu_model happy path ----------------------
     # Arch-neutral: mihi_cpu_model dispatches per target (x86 Linux →
     # /proc/cpuinfo, aarch64 Linux → device tree, AGNOS → CPUID), so
-    # this asserts the contract rather than the source.
+    # this asserts the contract rather than the source. An aarch64 host
+    # without a device tree (booted by ACPI, or qemu-aarch64 on an x86
+    # host) has no source, and the contract there is null.
     test_group("cpu.cyr — mihi_cpu_model live, whichever source");
+    var live_source = 1;
+    #ifdef CYRIUS_ARCH_AARCH64
+    live_source = file_exists("/sys/firmware/devicetree/base/cpus/cpu@0/compatible");
+    #endif
     var live_buf[8192];
     var live_model = mihi_cpu_model(&live_buf, 8192);
-    assert(live_model != 0, "live probe yields a model");
-    assert(strlen(live_model) > 0, "live model string is non-empty");
+    if (live_source == 1) {
+        assert(live_model != 0, "live probe yields a model");
+        if (live_model != 0) { assert(strlen(live_model) > 0, "live model string is non-empty"); }
+    } else {
+        assert_eq(live_model, 0, "no device tree -> null");
+    }
 
     # ----- cpu.cyr — mihi_parse_dt_string (arch-independent) --------
     # A device-tree property blob IS the value and carries its own NUL;
@@ -255,35 +265,43 @@ fn main() {
 
     #ifdef CYRIUS_ARCH_AARCH64
     # ----- cpu.cyr — aarch64 device-tree source (D-1 closure) -------
-    # Only meaningful on a device-tree-booted arm64 box. Asserts the
-    # thing D-1 was about: /proc/cpuinfo carries no model name here, and
-    # the probe gets a real string anyway because it reads the DT.
+    # Asserts the thing D-1 was about: /proc/cpuinfo carries no model
+    # name here, and the probe gets a real string anyway because it reads
+    # the DT. Only a device-tree-booted arm64 box can say so; elsewhere
+    # the group is a counted skip. (Under qemu-aarch64 even /proc/cpuinfo
+    # may be the x86 host's own.)
     test_group("cpu.cyr — aarch64 model comes from the device tree");
 
-    var a_buf[8192];
-    var a_model = mihi_cpu_model(&a_buf, 8192);
-    assert(a_model != 0, "aarch64 probe yields a model");
-    assert(strlen(a_model) > 2, "aarch64 model is a plausible length");
-
-    # A DT compatible tuple is "vendor,part" — assert the comma rather
-    # than a specific part, so this passes on any arm64 board.
-    var a_i = 0;
-    var a_comma = 0;
-    while (load8(a_model + a_i) != 0) {
-        if (load8(a_model + a_i) == 44) { a_comma = 1; }
-        a_i = a_i + 1;
-    }
-    assert_eq(a_comma, 1, "model is a DT compatible tuple (vendor,part)");
-
-    # And the x86 path really is absent here: no CPUID, and the raw
-    # /proc/cpuinfo parser finds no model name line.
+    # The x86 path really is absent here: no CPUID.
     var a_c[64];
     assert_eq(mihi_cpu_model_cpuid(&a_c, 64), 0, "no CPUID brand on aarch64");
-    var a_p[8192];
-    var a_n: i64 = _mihi_read_probe_file("/proc/cpuinfo", &a_p, 8192, MIHI_IO_PREFIX);
-    assert(a_n > 0, "/proc/cpuinfo readable on aarch64");
-    assert_eq(mihi_parse_cpu_model(&a_p, a_n), 0,
-      "/proc/cpuinfo carries no model name on aarch64 (finding D-1)");
+
+    if (live_source == 0) {
+        assert_skip("aarch64 device-tree model (this host has no device tree)");
+    } else {
+        var a_buf[8192];
+        var a_model = mihi_cpu_model(&a_buf, 8192);
+        assert(a_model != 0, "aarch64 probe yields a model");
+        if (a_model == 0) { a_model = ""; }
+        assert(strlen(a_model) > 2, "aarch64 model is a plausible length");
+
+        # A DT compatible tuple is "vendor,part" — assert the comma rather
+        # than a specific part, so this passes on any arm64 board.
+        var a_i = 0;
+        var a_comma = 0;
+        while (load8(a_model + a_i) != 0) {
+            if (load8(a_model + a_i) == 44) { a_comma = 1; }
+            a_i = a_i + 1;
+        }
+        assert_eq(a_comma, 1, "model is a DT compatible tuple (vendor,part)");
+
+        # The raw /proc/cpuinfo parser finds no model name line.
+        var a_p[8192];
+        var a_n: i64 = _mihi_read_probe_file("/proc/cpuinfo", &a_p, 8192, MIHI_IO_PREFIX);
+        assert(a_n > 0, "/proc/cpuinfo readable on aarch64");
+        assert_eq(mihi_parse_cpu_model(&a_p, a_n), 0,
+          "/proc/cpuinfo carries no model name on aarch64 (finding D-1)");
+    }
     #endif
 
     # ----- mem.cyr — mihi_find_meminfo_field line-anchor -----------
@@ -588,24 +606,80 @@ fn main() {
     var n_live: i64 = mihi_gpu_count();
     assert(n_live >= 0, "live gpu count is non-negative");
 
-    # ----- gpu.cyr — detect leaves the caller's log level alone ------
-    # ai-hwaccel 2.3.x routes its detect pass through sakshi, whose
-    # default level is SK_INFO — a bare registry_detect_no_exec() writes
-    # "detect: profiles=N" to stderr. _mihi_gpu_ensure() clamps to
-    # SK_WARN across that one call so a mihi consumer never inherits the
-    # noise, then restores. Both halves asserted: a verbose caller gets
-    # its level back, and an already-quiet caller is never raised.
-    test_group("gpu.cyr — detect restores the caller's sakshi level");
+    # ----- gpu.cyr — the AGNOS kernel's GPU (1.4.0) ------------------
+    # On AGNOS ai-hwaccel fills the registry from one 96-byte record the
+    # kernel's gpu_caps syscall writes. Its parser builds everywhere, so a
+    # hand-made record shows what mihi's accessors answer there: byte 0 is
+    # the flags word (1 = a GPU is present), 64 the PCI vendor, 68 the
+    # device, 72 the VRAM in MiB, 80 a 16-byte NUL-padded tag.
+    test_group("gpu.cyr — an AGNOS GPU record");
+    var agr[96];
+    var agri = 0;
+    while (agri < 96) { store8(&agr + agri, 0); agri = agri + 1; }
+    store32(&agr, 1);
+    store32(&agr + 64, 0x1002);
+    store32(&agr + 68, 0x1638);
+    store32(&agr + 72, 3072);
+    var agr_tag = "gfx90c/DCN2.1";
+    agri = 0;
+    while (agri < 13) {
+        store8(&agr + 80 + agri, load8(agr_tag + agri));
+        agri = agri + 1;
+    }
+    _mihi_gpu_registry = hw_registry_new();
+    reg_add_profile(_mihi_gpu_registry, profile_cpu(8 * 1073741824));
+    assert_eq(agnos_gpu_from_caps(&agr, reg_profiles(_mihi_gpu_registry), 0), 1, "the record holds a GPU");
+    assert_eq(mihi_gpu_count(), 1, "AGNOS GPU counted");
+    assert_eq(streq(mihi_gpu_name(0), "AMD Radeon (gfx90c/DCN2.1)"), 1, "name from vendor and tag");
+    assert_eq(mihi_gpu_memory_bytes(0), 3221225472, "3072 MiB of VRAM in bytes");
+    assert_eq(mihi_gpu_family(0), FAMILY_GPU, "family = GPU");
+    assert_eq(mihi_gpu_type(0), ACCEL_AGNOS_GPU, "type = AGNOS GPU");
+
+    # A GPU whose memory the kernel does not report is still counted, and
+    # its memory is 0, not the -1 of an index out of range.
+    store32(&agr + 72, 0);
+    _mihi_gpu_registry = hw_registry_new();
+    agnos_gpu_from_caps(&agr, reg_profiles(_mihi_gpu_registry), 0);
+    assert_eq(mihi_gpu_count(), 1, "a GPU of unreported memory is counted");
+    assert_eq(mihi_gpu_memory_bytes(0), 0, "and its memory is 0");
+
+    # No GPU (flags 0): nothing is listed.
+    store32(&agr, 0);
+    _mihi_gpu_registry = hw_registry_new();
+    assert_eq(agnos_gpu_from_caps(&agr, reg_profiles(_mihi_gpu_registry), 0), 0, "no GPU in the record");
+    assert_eq(mihi_gpu_count(), 0, "no GPU -> count 0");
+
+    # ----- gpu.cyr — detect leaves the log levels alone --------------
+    # ai-hwaccel logs its detect pass through sakshi, held back by its own
+    # threshold (SK_WARN by default, since 2.5.5). mihi changes neither
+    # level (it clamped sakshi's for this call from 1.2.2 to 1.3.2). sakshi
+    # writes to its ring buffer here, so the lines can be counted.
+    test_group("gpu.cyr — detect leaves the caller's log levels alone");
+    sakshi_output_buffer();
+    sakshi_ring_clear();
     sakshi_set_level(SK_DEBUG);
     _mihi_gpu_registry = 0;
     var n_lvl: i64 = mihi_gpu_count();
     assert(n_lvl >= 0, "count still valid under a verbose caller");
-    assert_eq(sakshi_get_level(), SK_DEBUG, "verbose level restored after detect");
+    assert_eq(sakshi_get_level(), SK_DEBUG, "verbose level still set after detect");
+    assert_eq(sakshi_ring_event_count(), 0, "a verbose sakshi level alone brings no detect lines");
 
     sakshi_set_level(SK_ERROR);
     _mihi_gpu_registry = 0;
     n_lvl = mihi_gpu_count();
     assert_eq(sakshi_get_level(), SK_ERROR, "quiet level not raised by detect");
+
+    # A consumer that raises ai-hwaccel's own threshold too gets the lines
+    # it asked for. Through 1.3.2 the clamp held them back.
+    sakshi_set_level(SK_DEBUG);
+    hwlog_set_level(SK_DEBUG);
+    _mihi_gpu_registry = 0;
+    n_lvl = mihi_gpu_count();
+    assert(sakshi_ring_event_count() > 0, "both levels raised -> detect lines arrive");
+    assert_eq(hwlog_get_level(), SK_DEBUG, "ai-hwaccel's threshold is left alone too");
+    hwlog_set_level(SK_WARN);
+    sakshi_ring_clear();
+    sakshi_set_output(SK_OUT_STDERR);
     sakshi_set_level(SK_INFO);
 
     # ====================================================================
@@ -1314,8 +1388,79 @@ fn main() {
     #endif
     #endif
 
+    # ----- gpu.cyr — the cache outlives the caller's memory (1.4.0) -------
+    # ai-hwaccel builds the registry with alloc(). mihi keeps it on a heap
+    # of its own, so that neither the end of the scope the first probe ran
+    # in nor an alloc_reset() takes it back. In both cases the memory is
+    # overwritten afterwards, as the caller's next allocations would do.
+    # Through 1.3.2 the probe after an alloc_reset() crashed.
+    # The CPU profile is always there, so this holds on a host without an
+    # accelerator too. Keep this group last: alloc_reset() invalidates every
+    # heap pointer made above it.
+    test_group("gpu.cyr — the cache outlives an allocation scope and alloc_reset()");
+    var lf_al: i64 = arena_allocator_growable(65536);
+    _mihi_gpu_registry = 0;
+    assert_eq(alloc_push(lf_al), 0, "a scope opens");
+    var lf_n: i64 = mihi_gpu_count();
+    var lf_profiles: i64 = vec_len(reg_profiles(_mihi_gpu_registry));
+    var lf_mem: i64 = mihi_gpu_memory_bytes(0);
+    var lf_name_buf[256];
+    memset(&lf_name_buf, 0, 256);
+    var lf_name = mihi_gpu_name(0);
+    if (lf_name != 0) {
+        if (strlen(lf_name) < 256) { memcpy(&lf_name_buf, lf_name, strlen(lf_name)); }
+    }
+    assert(lf_profiles >= 1, "detection lists the CPU at least");
+    assert_eq(alloc_scope_used(), 0, "the caller's scope served nothing");
+    assert_eq(alloc_pop(), 0, "the caller's scope is still the innermost one");
+    assert_eq(alloc_pop(), 0 - 1, "and no scope is left open");
+    reset_via(lf_al);
+    memset(alloc_via(lf_al, 60000), 65, 60000);
+    assert_eq(vec_len(reg_profiles(_mihi_gpu_registry)), lf_profiles, "scope gone: every profile is there");
+    assert_eq(profile_family(vec_get(reg_profiles(_mihi_gpu_registry), 0)), FAMILY_CPU, "scope gone: the CPU is still first");
+    assert_eq(mihi_gpu_count(), lf_n, "scope gone: same count");
+    assert_eq(mihi_gpu_memory_bytes(0), lf_mem, "scope gone: same memory");
+
+    # Sixteen scopes is the limit: mihi's own is refused, and it must not
+    # close one of the caller's instead.
+    var lf_i = 0;
+    while (lf_i < 16) { alloc_push(lf_al); lf_i = lf_i + 1; }
+    _mihi_gpu_registry = 0;
+    assert_eq(mihi_gpu_count(), lf_n, "16 scopes open: same count");
+    lf_i = 0;
+    while (alloc_pop() == 0) { lf_i = lf_i + 1; }
+    assert_eq(lf_i, 16, "all 16 scopes are still the caller's to close");
+
+    _mihi_gpu_registry = 0;
+    mihi_gpu_count();
+    alloc_reset();
+    memset(alloc(200000), 65, 200000);
+    assert_eq(vec_len(reg_profiles(_mihi_gpu_registry)), lf_profiles, "heap reset: every profile is there");
+    assert_eq(mihi_gpu_count(), lf_n, "heap reset: same count");
+    assert_eq(mihi_gpu_memory_bytes(0), lf_mem, "heap reset: same memory");
+    lf_name = mihi_gpu_name(0);
+    if (lf_name != 0) {
+        assert_eq(streq(lf_name, &lf_name_buf), 1, "heap reset: same name");
+    } else {
+        assert_eq(load8(&lf_name_buf), 0, "heap reset: still no name");
+    }
+
+    # A detector gets zeroed memory, as from alloc(), also in a block the
+    # caller used and freed.
+    var lf_dirty: i64 = fl_alloc(64);
+    memset(lf_dirty, 65, 64);
+    fl_free(lf_dirty);
+    alloc_push(_mihi_gpu_heap_open());
+    var lf_blk: i64 = alloc(64);
+    alloc_pop();
+    assert_eq(lf_blk, lf_dirty, "the freed block is handed out again");
+    lf_n = 0;
+    lf_i = 0;
+    while (lf_i < 64) { lf_n = lf_n | load8(lf_blk + lf_i); lf_i = lf_i + 1; }
+    assert_eq(lf_n, 0, "and it reads zero");
+
     return assert_summary();
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

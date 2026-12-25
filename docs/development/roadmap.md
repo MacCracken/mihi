@@ -11,50 +11,30 @@ in [v2.0](#v20--breaking-parked). The rules for probes (pure reads, one
 source per fact, cited sources, caller-owned buffers) are in
 [`CLAUDE.md`](../../CLAUDE.md).
 
-## 1.4.x — Verification on real targets
+## 1.4.x — Verification on real hardware
 
-Several facts in `state.md` are true by reading, not by running, on the
-current pins. This release runs them.
+1.4.0 ran mihi on the AGNOS kernel in QEMU and as an aarch64 program under
+`qemu-aarch64`; the results are in [`state.md`](state.md). Each item below
+needs a machine that was not available.
 
-- **AGNOS.** Run `scripts/mihi-agnos-verify.py` in QEMU on the current
-  pins. It last ran at 1.2.4 (cyrius 6.5.35). Its prerequisites are an agnos
-  build, `agnsh` and gnoboot's `BOOTX64.EFI`. This also covers the 1.3.2
-  AGNOS fixes, which are compile-verified only: B-8 (CPUID max leaf), B-9
-  (sysinfo bounds; a 0 CPU count is now -1), B-10 (the uname seal) and
-  B-13 (`mihi_distro` into `buf`).
-- **arm64 hardware.** Run the suite and the fuzz harness on agnosarm
-  (Raspberry Pi 4). They last ran at 1.2.4, when the suite was 144
-  assertions there. CI only compiles `--aarch64`; decide whether a
-  `qemu-aarch64` run can be a gate, given that the device-tree assertions
-  read the host's `/sys`.
-- **Accelerator hosts.** ai-hwaccel 2.5.5's `/sys/class/accel` driver
-  routing (the phantom-TPU fix), the Intel NPU path and the Vulkan sysfs
-  scan have been read from source but never seen on hardware. Wanted: a
-  Core Ultra or Ryzen AI host, plus an NVIDIA or Intel GPU host. Also an
-  AMD hybrid laptop with the dGPU in D3cold, to reproduce audit U-1 with
-  the issue's steps (`power_state` / `power/runtime_status` before and
-  after `mihi_gpu_count()`).
-- **Consumers.** `iam` and `chakshu` both pin mihi 1.2.1. Build each one
-  against mihi HEAD in a scratch copy, confirm the 1.2.6 `mihi_uname`
-  bind and the 1.2.8 sidecar change are the only edits they need, and
-  leave a note in each repo. Do not edit them from here.
+- **An arm64 board.** Run the suite and the fuzz harness on agnosarm
+  (Raspberry Pi 4). They last ran there at 1.2.4. CI has run both under
+  `qemu-aarch64` since 1.4.0, but its hosts have no device tree, so the
+  device-tree group is skipped there.
+- **An AGNOS machine with a GPU the kernel drives.** Since 1.4.0 the gpu
+  probes ask AGNOS for its GPU. Under QEMU, which has none, they answer 0
+  devices, and a hand-made kernel record is parsed in the suite. Run
+  `programs/smoke.cyr` on such a machine and compare name and memory with
+  what the kernel prints.
+- **Accelerator hosts.** ai-hwaccel's `/sys/class/accel` driver routing
+  (the phantom-TPU fix), the Intel NPU path, the Vulkan sysfs scan, and the
+  Groq, Samsung and MediaTek detectors have been read from source but never
+  seen on hardware by mihi. Wanted: a Core Ultra or Ryzen AI host, and an
+  NVIDIA or Intel GPU host.
+- **An AMD hybrid laptop with the second GPU powered off (D3cold)**, for
+  audit U-1. Read `power_state` and `power/runtime_status` before and after
+  `mihi_gpu_count()`. The GPU must stay asleep, and must be counted.
 - **Acceptance**: each run recorded in `state.md` with date, host and pins.
-
-## 1.6.x — Upstream follow-through
-
-- **The sakshi log-level clamp** in `_mihi_gpu_ensure()`. Since ai-hwaccel
-  2.5.5 keeps its own WARN threshold, the clamp changes nothing by
-  default. It still caps a consumer that raised ai-hwaccel's level for
-  mihi's one detect call. Decide whether to keep it; the 1.2.2 tests pin
-  the save / restore.
-- **ai-hwaccel's no-exec PCIe pass powers a D3cold GPU back on** (audit
-  U-1). Filed as ai-hwaccel `docs/development/issues/2026-10-30-no-exec-pcie-pass-resumes-powered-off-gpu.md`. Take the fix when it ships, and confirm
-  it on a hybrid laptop (1.4.x).
-- **gpu.cyr on AGNOS.** `programs/smoke.cyr` faults on AGNOS before its
-  first line because it links the ai-hwaccel bundle (thread / atomic,
-  Linux `CLONE_VM`). Re-measure with ai-hwaccel 2.5.5. If it still
-  faults, write an ADR on whether the gpu probes report an empty registry
-  on AGNOS, or whether the blocker stays until upstream fixes it.
 
 ## 1.7.x — Coverage gaps (additive, inside the planned module set)
 
@@ -67,6 +47,11 @@ current pins. This release runs them.
 - **arm64: `cpu@0` is conventional, not guaranteed** (audit L-5). A cpu
   node's unit address is its MPIDR affinity. Settle it with the ACPI item
   above: the first cpu node, or the boot CPU's.
+- **A NUL byte at the start of a value.** `mihi_parse_cpu_model`,
+  `mihi_cpu_model_cpuid` and `mihi_parse_osrelease_value` return an empty
+  string for it. Since 1.3.2 an empty value is null (audit B-4), and this one
+  should be too, so that `mihi_distro` goes on to `ID`. It takes a damaged
+  os-release file, or a hypervisor that sets such a brand.
 - **os-release conformance.** All four are documented limits in
   `docs/sources.md`. Implement each one or keep the limit, and say which:
   - backslash escapes (the D-3 tail) are left intact;
@@ -83,12 +68,10 @@ current pins. This release runs them.
 
 ## 1.x.x — Gated, no release assigned
 
-- **`BACKEND_AGNOS_GPU` detector.** ai-hwaccel reserves the backend and
-  `ACCEL_AGNOS_GPU` but ships no detector. When one lands, mihi's gpu
-  probes should report accelerators on AGNOS with no mihi-side change;
-  run an AGNOS smoke pass then. *Gate: upstream ai-hwaccel.*
 - **Locking for the gpu singleton** (finding A-6). This is ADR 0002's
-  alternative 3. *Gate: a multi-threaded consumer.*
+  alternative 3. Since 1.4.0 mihi no longer touches the log level, so the
+  registry pointer is all that two first calls can race on. *Gate: a
+  multi-threaded consumer.*
 - **The read path's last race** (audit U-2). A device node swapped in
   between `stat` and `open` is still opened. Closing that means an
   `O_PATH` open plus a re-open through `/proc/self/fd`, which breaks the

@@ -31,7 +31,7 @@ fn main() {
     var cpuinfo[8192];
     var model = mihi_cpu_model(&cpuinfo, 8192);
     if (model == 0) {
-        println("mihi smoke: /proc/cpuinfo model name not found");
+        println("mihi smoke: no CPU model (mihi_cpu_model returned null)");
         return 1;
     }
     print("model:   ", 9); println(model);
@@ -81,12 +81,13 @@ fn main() {
     }
     print("distro:  ", 9); println(distro);
 
-    # Slice E — accelerator probes via ai-hwaccel 2.5.5 no-exec API.
+    # Slice E — accelerator probes via ai-hwaccel 2.6.0 no-exec API.
     # First call lazy-initializes the module-level registry cache; the
     # subsequent name/memory calls are O(n) walks of the cached vec.
     # No subprocess spawning anywhere on this path — every backend but
     # CUDA and Intel oneAPI runs, each through its sysfs / device-node /
-    # device-tree path with its vendor-tool run skipped.
+    # device-tree path with its vendor-tool run skipped, and on AGNOS
+    # through the kernel's gpu_caps syscall.
     var ngpu: i64 = mihi_gpu_count();
     print("gpu cnt: ", 9); println_int(ngpu);
 

@@ -1,19 +1,15 @@
 # mihi agnos probe — the non-GPU probe surface, for scripts/mihi-agnos-verify.py.
 #
-# WHY THIS EXISTS SEPARATELY FROM programs/smoke.cyr. smoke.cyr includes
-# src/main.cyr, which pulls src/gpu.cyr, which pulls the ai-hwaccel bundle —
-# and that is mihi's standing AGNOS blocker (ai-hwaccel → thread → atomic →
-# Linux CLONE_VM, see docs/development/state.md). Built with --agnos, smoke
-# faults before its first println: `run: exit 142`, measured in QEMU
-# 2026-08-23, for the 1.2.2 binary and this tree's alike. So the smoke binary
-# has never been the vehicle for an agnos claim in this repo — every previous
-# one went through `iam`, which links mihi without the gpu module.
+# WHY THIS EXISTS SEPARATELY FROM programs/smoke.cyr. smoke stops at the first
+# probe that fails. This program prints every fact as a raw integer or string,
+# with NO early return: a probe that cannot answer prints its sentinel and the
+# run continues, so one boot shows the entire non-GPU surface and a control
+# binary from an older source can be compared line for line against it.
 #
-# This program includes the five modules that ARE agnos-clean and prints every
-# fact as a raw integer or string, with NO early return on a failed probe. That
-# is the whole design: a probe that cannot answer prints its sentinel and the
-# run continues, so one boot shows the entire surface and a control binary from
-# an older source can be compared line for line against it.
+# It was written (1.2.4) because smoke did not run on AGNOS at all. smoke
+# includes src/gpu.cyr and so the ai-hwaccel bundle, and on the pins of
+# that time it faulted before its first println (`run: exit 142`, measured in
+# QEMU 2026-08-23). It runs there now: the harness boots both.
 #
 # Build: cyrius build --agnos programs/agnos_probe.cyr build/mihi-agnos-probe
 # Run:   via scripts/mihi-agnos-verify.py (QEMU), or natively on Linux for a
@@ -36,8 +32,19 @@ fn main() {
         return 1;
     }
     print("kernel:  ", 9); println(mihi_kernel_name(&uts));
+    print("release: ", 9); println(mihi_kernel_version(&uts));
     print("arch:    ", 9); println(mihi_cpu_arch(&uts));
     print("host:    ", 9); println(mihi_hostname(&uts));
+
+    # On AGNOS this is the CPUID brand. A CPU or hypervisor that does not have
+    # the brand leaves has no model, and says so here.
+    var cpuinfo[8192];
+    var model = mihi_cpu_model(&cpuinfo, 8192);
+    if (model == 0) {
+        println("model:   (null)");
+    } else {
+        print("model:   ", 9); println(model);
+    }
 
     print("cpus:    ", 9); println_int(mihi_cpu_count());
 

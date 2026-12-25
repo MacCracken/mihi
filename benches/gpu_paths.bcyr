@@ -74,4 +74,4 @@ bench_batch_stop(b_acc, 100000);
 bench_report(b_acc);
 
 println("=== gpu_paths done ===");
-syscall(60, 0);
+syscall(SYS_EXIT, 0);

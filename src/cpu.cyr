@@ -365,8 +365,9 @@ fn _mihi_cpuid_brand_ok(max): i64 {
 # unconditionally. On a CPU, or under a hypervisor, whose highest
 # extended leaf is below 0x80000004, Intel's SDM (Vol. 2A, CPUID) has an
 # out-of-range leaf return the highest *basic* leaf's registers. So the
-# "brand" was 48 bytes of unrelated register data returned as a model
-# name. This is the AGNOS path.
+# buffer held 48 bytes of unrelated register data, and whatever came
+# before its first NUL was returned as the model name (in QEMU, with
+# scripts/mihi-agnos-verify.py, an empty string). This is the AGNOS path.
 fn mihi_cpu_model_cpuid(buf, cap): cstring {
     if (cap < 49) { return 0; }
     var mx[8];

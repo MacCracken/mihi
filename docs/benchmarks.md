@@ -56,16 +56,10 @@ has stopped inlining the pointer-add. Investigate before merging.
 ### `parser/*` — pure parsers (synthetic buffers)
 
 The parse-only cost — what you'd pay if the data were already in
-memory. AGNOS-native consumers (boot-info handoff) hit these without
-the syscall overhead the `probe/*` group includes. Useful for two
-reasons:
-
-1. **Regression detection** — parser cost is independent of host
-   `/proc` shape, so these numbers travel cleanly across boxes.
-2. **Sizing the AGNOS-native fast path** — when boot-info handoff
-   lands, `mihi_*` calls collapse from `probe/* `cost to
-   `parser/*` cost. The ratio (typically 100×) is the AGNOS speedup
-   bound.
+memory. Useful for regression detection: parser cost is independent of
+host `/proc` shape, so these numbers travel cleanly across boxes. AGNOS
+does not run these parsers (its probes read syscall structs and CPUID),
+so they say nothing about its speed.
 
 Notable shapes:
 
@@ -83,7 +77,7 @@ empirically. The module-level singleton makes the cost shape:
 
 | Bench | What it measures | archaemenid baseline |
 |---|---|---|
-| `gpu/count_cold` | First call after `_mihi_gpu_registry = 0` — full `registry_detect_no_exec()` walk across `/sys/class/drm`, `/sys/class/accel`, `/sys/class/misc`, `/dev/*`, PCIe, NUMA | ~1.2 ms |
+| `gpu/count_cold` | First call after `_mihi_gpu_registry = 0` — full `registry_detect_no_exec()` walk across `/sys/class/drm`, `/sys/class/accel`, `/sys/class/misc`, `/dev/*`, PCIe, NUMA | ~1.2 ms at 1.3.1; 1.4.0 measured 9% over 1.3.2 |
 | `gpu/count_warm` | Subsequent calls — `vec_len + iteration over reg_profiles` | ~60 ns |
 | `gpu/accessor_name_idx0` | Per-idx lookup once warm | ~70 ns |
 

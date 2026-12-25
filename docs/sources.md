@@ -1,8 +1,9 @@
 # mihi — probe source citations
 
 > Required-by-v1.0 index. Every probe gets a row before API freeze.
-> Authority is **Linux**: man pages, kernel docs, kernel source. AGNOS-native
-> entries land separately when boot-info handoff stabilises.
+> Authority is **Linux**: man pages, kernel docs, kernel source. On AGNOS
+> the same facts come from its own syscalls and CPUID. The declaring
+> function's comment names which, and Slice E does for the gpu probes.
 
 ## Convention
 
@@ -53,10 +54,9 @@ Field anchor accepts file-start (MemTotal is the first line) and
 `uname(2)` call as `mihi_kernel_name` / `_version` / `mihi_cpu_arch`,
 one syscall for four facts. `mihi_uptime_secs` and `mihi_distro` follow
 the caller-supplied scratch-buffer convention. `mihi_distro` is the
-only probe with a fallback chain (PRETTY_NAME → ID); the spec marks
-PRETTY_NAME as recommended-not-required and ID as mandatory, so the
-fallback is constrained to the same authority rather than crossing
-sources.
+only probe with a fallback chain (PRETTY_NAME → ID). os-release(5) makes
+both keys optional, so the fallback stays inside one file rather than
+crossing sources; see the row's notes.
 
 | Probe              | Source                                              | Authority                                                                                | Notes |
 | ------------------ | --------------------------------------------------- | ---------------------------------------------------------------------------------------- | ----- |
@@ -121,6 +121,10 @@ brackets.
   can put any byte in a hostname, and a hypervisor can set any CPUID
   brand. Per CLAUDE.md mihi returns raw values and consumers sanitize
   before rendering, as iam's F-001 renderer does.
+- **A NUL byte at the start of a value**: when the brand in
+  `/proc/cpuinfo` or CPUID, or a value in os-release, starts with a NUL,
+  `mihi_cpu_model` and `mihi_distro` return an empty string, not null
+  (seen while checking 1.4.0; roadmap 1.7.x).
 - **os-release details**: with duplicate keys the first wins, where a
   shell takes the last [L-1]. A CRLF file's bare value keeps its `\r`
   [L-2]. Backslash escapes are not unescaped [L-7].
@@ -147,17 +151,25 @@ agnosticos-level index, not the kernel-doc index). `idx` keys the
 accelerator-only view — the synthetic CPU profile ai-hwaccel always
 emits is hidden from mihi's count.
 
+On AGNOS (since 1.4.0) the source is the kernel's `gpu_caps` syscall (#89),
+one 96-byte record for the one GPU the kernel drives: PCI vendor and device,
+VRAM in MiB, and a tag such as `gfx90c/DCN2.1` (AGNOS 1.56.36 and later; the
+layout is in ai-hwaccel's `src/detect/agnos.cyr`). The first such call also
+has the kernel reserve and clear its two blit buffers, if nothing has blitted
+yet; the screen does not change. No AGNOS machine with a GPU has run this
+through mihi yet (roadmap 1.4.x).
+
 | Probe                    | Source                                                  | Authority                                                                                                                 | Notes |
 | ------------------------ | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----- |
-| `mihi_gpu_count`         | `ai-hwaccel::registry_detect_no_exec()` profile vec     | ai-hwaccel 2.5.5 `src/registry.cyr` (no-exec orchestrator) + per-backend sysfs / device-node paths                          | Excludes the synthetic CPU profile. Lazy: first call across any `mihi_gpu_*` runs detection. |
-| `mihi_gpu_name(idx)`     | `ai-hwaccel::profile_device_name(p)`                    | ai-hwaccel 2.5.5 `src/detect/{rocm,vulkan,apple,tpu,intel,amd_xdna,gaudi,neuron,edge,cloud_asic}.cyr` (each backend's name setter) | ROCm prefers `/sys/class/drm/cardN/device/product_name`, falls back to a synthesized `AMD Radeon (PCI vendor:device)` string. The no-exec Vulkan scan names a card by vendor only: `NVIDIA GPU (Vulkan)` / `Intel GPU (Vulkan)`. Other safe backends hardcode vendor strings. Returns 0 on out-of-range idx. |
-| `mihi_gpu_memory_bytes(idx)` | `ai-hwaccel::profile_memory_bytes(p)`               | ROCm: `/sys/class/drm/cardN/device/mem_info_vram_total`; NPU/TPU backends: vendor-documented fixed sizes; Gaudi / Neuron (no-exec): sized by generation, not read from the board; Cerebras 44 GiB and Graphcore 900 MiB fixed; Vulkan (no-exec): **no source** — a fixed 4 GiB (NVIDIA) / 2 GiB (Intel) estimate | Bytes (not MiB). The Vulkan, Cerebras and Graphcore figures are placeholders, not readings. Returns 0 - 1 on bad idx. |
+| `mihi_gpu_count`         | `ai-hwaccel::registry_detect_no_exec()` profile vec     | ai-hwaccel 2.6.0 `src/registry.cyr` (no-exec orchestrator) + per-backend sysfs / device-node paths                          | Excludes the synthetic CPU profile. Lazy: first call across any `mihi_gpu_*` runs detection. Counts a device ai-hwaccel marks unavailable too: a Groq card with no driver, an AGNOS GPU whose memory the kernel does not report. |
+| `mihi_gpu_name(idx)`     | `ai-hwaccel::profile_device_name(p)`                    | ai-hwaccel 2.6.0 `src/detect/{rocm,vulkan,apple,tpu,intel,amd_xdna,gaudi,neuron,edge,cloud_asic,agnos}.cyr` (each backend's name setter) | ROCm prefers `/sys/class/drm/cardN/device/product_name`, falls back to a synthesized `AMD Radeon (PCI vendor:device)` string. The no-exec Vulkan scan names a card by vendor only: `NVIDIA GPU (Vulkan)` / `Intel GPU (Vulkan)`. AGNOS: `AMD Radeon (<tag>)`, or `AGNOS GPU (<tag>)` for any vendor but AMD. Other safe backends hardcode vendor strings. Returns 0 on out-of-range idx. |
+| `mihi_gpu_memory_bytes(idx)` | `ai-hwaccel::profile_memory_bytes(p)`               | ROCm: `/sys/class/drm/cardN/device/mem_info_vram_total`; NPU/TPU backends: vendor-documented fixed sizes; Gaudi / Neuron (no-exec): sized by generation, not read from the board; Cerebras 44 GiB, Graphcore 900 MiB and Groq 230 MiB fixed; AGNOS: the VRAM in the kernel's record; Vulkan (no-exec): **no source** — a fixed 4 GiB (NVIDIA) / 2 GiB (Intel) estimate | Bytes (not MiB). The Vulkan, Cerebras and Graphcore figures are placeholders, not readings. 0 on AGNOS when the kernel reports no VRAM. Returns 0 - 1 on bad idx. |
 | `mihi_gpu_family(idx)`   | `ai-hwaccel::profile_family(p)`                         | `ai-hwaccel::accel_family(profile_accel_type(p))` mapping — pure function over the 20-variant `AcceleratorType` enum         | `FAMILY_GPU` / `FAMILY_NPU` / `FAMILY_TPU` / `FAMILY_AI_ASIC`. Returns 0 - 1 on bad idx. |
-| `mihi_gpu_type(idx)`     | `ai-hwaccel::profile_accel_type(p)`                     | per-backend `profile_new(ACCEL_*, ...)` at detection time                                                                  | One of the fifteen `ACCEL_*` values a no-exec detector can produce on Linux: ROCM, VULKAN (`/sys/class/drm/card*/device/{vendor,device}`, NVIDIA and Intel only), METAL and APPLE_NPU (Asahi, `/proc/device-tree/compatible`), INTEL_NPU, AMD_XDNA, TPU, GAUDI, QUALCOMM (the last four also from `/sys/class/accel` nodes, by their `device/driver` link: `intel_vpu`, `amdxdna`, `habanalabs`, `qaic`; any other driver is a TPU only on Google's PCI vendor 0x1ae0), NEURON (`/dev/neuron*`), CEREBRAS (`/dev/cerebras*`), GRAPHCORE (`/dev/ipu*`), GROQ, SAMSUNG_NPU, MEDIATEK_APU. (`ACCEL_WIN_GPU` is Windows-only; `ACCEL_AGNOS_GPU` has no detector wired upstream yet.) Through ai-hwaccel 2.5.4 (mihi ≤ 1.3.0) every `/sys/class/accel` node but amdxdna's was typed `ACCEL_TPU`, a phantom 32 GiB "Google TPU v4"; fixed at mihi 1.3.1. Returns 0 - 1 on bad idx. |
+| `mihi_gpu_type(idx)`     | `ai-hwaccel::profile_accel_type(p)`                     | per-backend `profile_new(ACCEL_*, ...)` at detection time                                                                  | One of the fifteen `ACCEL_*` values a no-exec detector can produce on Linux: ROCM, VULKAN (`/sys/class/drm/card*/device/{vendor,device}`, NVIDIA and Intel only), METAL and APPLE_NPU (Asahi, `/proc/device-tree/compatible`), INTEL_NPU, AMD_XDNA, TPU, GAUDI, QUALCOMM (the last four also from `/sys/class/accel` nodes, by their `device/driver` link: `intel_vpu`, `amdxdna`, `habanalabs`, `qaic`; any other driver is a TPU only on Google's PCI vendor 0x1ae0), NEURON (`/dev/neuron*`), CEREBRAS (`/dev/cerebras*`), GRAPHCORE (`/dev/ipu*`), GROQ (PCI ID 1de0:0000 in `/proc/bus/pci/devices`, else `/dev/groq*`), SAMSUNG_NPU (`vertex10` in `/dev` or the `vision4linux` class), MEDIATEK_APU (`/dev/apusys`, `/dev/mdlactl`). On AGNOS: `ACCEL_AGNOS_GPU`. (`ACCEL_WIN_GPU` is Windows-only.) Through ai-hwaccel 2.5.7 (mihi ≤ 1.3.2) the Samsung and MediaTek NPUs were looked for under names no driver source uses, any number of Groq cards counted as one, and AGNOS had no detector. Through ai-hwaccel 2.5.4 (mihi ≤ 1.3.0) every `/sys/class/accel` node but amdxdna's was typed `ACCEL_TPU`, a phantom 32 GiB "Google TPU v4"; fixed at mihi 1.3.1. Returns 0 - 1 on bad idx. |
 
 The no-exec contract — that *none* of these probes spawn a
 subprocess, even transitively — is enforced inside ai-hwaccel.
-**Re-measured against ai-hwaccel 2.5.5** at the 1.3.1 pin rather than
+**Re-measured against ai-hwaccel 2.6.0** at the 1.4.0 pin rather than
 re-stamped. `registry_detect_no_exec()` is
 `registry_detect_with_opts(builder_native(), 0)` (`src/registry.cyr`):
 
@@ -175,17 +187,44 @@ re-stamped. `registry_detect_no_exec()` is
   (2.3.25), Apple (2.3.27) and Vulkan (2.3.29) had already left it.
 
 Checked at runtime as well: logging stand-ins for all nine tools
-ai-hwaccel 2.5.5 can run, placed first on `PATH`, record no call during
+ai-hwaccel 2.6.0 can run, placed first on `PATH`, record no call during
 smoke or the test suite. A control program calling `registry_detect()`
-runs seven of them. `BACKEND_AGNOS_GPU` is reserved upstream with no
-detector dispatch, so nothing runs for it.
+runs seven of them.
+
+**A sleeping GPU stays asleep** (audit U-1). Reading the PCIe link width of
+a GPU that is powered off makes the kernel power it up, and through 1.3.2
+the first `mihi_gpu_*` call did that. ai-hwaccel 2.5.7 and later check
+first and leave the link alone; the GPU is still counted, with its name and
+memory. That comes from ai-hwaccel's tests on a made-up device tree. No
+laptop with a powered-off GPU has confirmed it (roadmap 1.4.x).
+
+**Reads that no probe returns.** The first `mihi_gpu_*` call also fills
+parts of ai-hwaccel's registry that mihi does not show. On Linux it reads,
+for them:
+
+- the cards: driver, load, temperature, power, firmware version and memory
+  clock in `/sys/class/drm`, `/sys/class/kfd` nodes, and the PCIe link and
+  NUMA node in `/sys/bus/pci/devices`;
+- the CPU profile: `/proc/meminfo` and the memory limit under
+  `/sys/fs/cgroup`;
+- interconnects: `/sys/class/infiniband`, the two NVSwitch directories
+  under `/sys/devices/virtual` and `/sys/bus`, and `xgmi_hive_info` of the
+  cards in `/sys/class/drm`;
+- storage: `/sys/block`;
+- the runtime environment: `/.dockerenv`, `/run/.containerenv`,
+  `/proc/1/cgroup`, `/var/run/secrets/kubernetes.io` and five strings in
+  `/sys/class/dmi/id`. If the Kubernetes directory exists, also the file
+  `serviceaccount/namespace` in it and the environment variable
+  `NVIDIA_VISIBLE_DEVICES`. The service account's token is not opened.
+
+Checked with a syscall trace of smoke on one host with an AMD GPU, and again
+there with a made-up Kubernetes directory. 1.3.2 reads the namespace file and
+the environment too.
 
 One non-citation note, because it is easy to mistake for a probe
-behavior: since 1.2.2 `_mihi_gpu_ensure()` saves the caller's `sakshi`
-log level, clamps it to `SK_WARN` for the duration of the single
-`registry_detect_no_exec()` call, and restores it. ai-hwaccel 2.3.x
-through 2.5.4 logged its detect pass at `SK_INFO`, and a library has no
-business writing to a consumer's stderr. Since 2.5.5 ai-hwaccel also
-keeps its own threshold (`hwlog_set_level`, `SK_WARN` by default) and
-logs only when both allow it, so by default the clamp changes nothing.
-No probe *value* is affected.
+behavior: ai-hwaccel logs its detect pass through `sakshi`, and only when
+both `sakshi`'s level and its own threshold (`hwlog_set_level`, `SK_WARN`
+by default) allow it. mihi changes neither. From 1.2.2 to 1.3.2 it lowered
+`sakshi`'s level to `SK_WARN` around the one detect call, because
+ai-hwaccel 2.3.x through 2.5.4 had no threshold of its own and wrote to
+the consumer's stderr. No probe *value* is affected.

@@ -24,7 +24,9 @@ cyrius test                                           # run tests/*.tcyr
 - `src/host.cyr` — host-identity probes (`mihi_hostname`, `mihi_uptime_secs`, `mihi_distro`)
 - `src/main.cyr` — in-tree convenience entry (re-exports the modules). **Not** part of the `cyrius distlib` bundle — that's intentional; the dist bundle would otherwise duplicate the module bodies.
 - `programs/smoke.cyr` — smoke binary entry. Builds via `cyrius build`.
-- `tests/mihi.{tcyr,bcyr,fcyr}` — tests / benchmarks / fuzz.
+- `src/io.cyr` — the shared `/proc` + `/sys` read path and scanners
+- `src/gpu.cyr` — accelerator probes (`mihi_gpu_*`), over ai-hwaccel
+- `tests/mihi.{tcyr,fcyr}` — tests / fuzz. `benches/*.bcyr` — benchmarks.
 
 ## Build the consumable bundle
 
@@ -57,7 +59,7 @@ signature) deserves an ADR.
 ## What mihi does NOT do
 
 - No formatting (consumers do that)
-- No caching (every probe is a fresh read)
+- No caching (every probe is a fresh read; the accelerator registry is the one exception, [ADR 0002](../adr/0002-gpu-singleton-cache.md))
 - No daemon mode (mihi is a library)
 - No Windows / macOS (Linux + AGNOS-native only for v1.0)
 

@@ -5,6 +5,20 @@
 
 ## Version
 
+**1.4.0** — released 2026-12-24. Toolchain and dependencies: cyrius **6.7.18 →
+6.7.24**, ai-hwaccel **2.5.5 → 2.6.0**, bayan **1.11.1 → 1.11.7**. On
+AGNOS the gpu probes now ask the kernel for its GPU (no machine that has one
+has run it yet). Three repairs:
+
+- the accelerator registry no longer dies with the caller's memory. After
+  an `alloc_reset()` the next `mihi_gpu_*` call crashed (reproduced with
+  1.3.2). It lives on the freelist heap now;
+- a powered-off GPU stays asleep (U-1, from ai-hwaccel 2.5.7);
+- mihi no longer changes the caller's `sakshi` log level.
+
+The AGNOS and aarch64 builds were run, not only compiled (see [Runs on
+other targets](#runs-on-other-targets)), and CI runs the aarch64 suite. Tests went 214 → 244.
+
 **1.3.2** — released 2026-10-29. **The third P(-1) audit**
 ([`2026-10-29-audit.md`](../audit/2026-10-29-audit.md)), on the same pins
 as 1.3.1. It made fourteen code fixes, B-1 … B-14:
@@ -330,19 +344,21 @@ the same day (host identity); M1 covered kernel + CPU + memory.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`). Bumped
-  6.7.9 → 6.7.18 at the 1.3.1 cut (6.6.20 → 6.7.9 at 1.3.0, 6.6.2 →
-  6.6.20 at 1.2.8). `lib/` is
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`). Bumped
+  6.7.18 → 6.7.24 at the 1.4.0 cut (6.7.9 → 6.7.18 at 1.3.1, 6.6.20 →
+  6.7.9 at 1.3.0). 6.7.21 is the oldest that has what `gpu.cyr` calls
+  (`fl_allocator`). `lib/` is
   the full version-matched snapshot, re-vendored from empty on a pin
   move: `rm -rf lib cyrius.lock`, `cyrius lib sync --full`, `cyrius
   deps`, `cyrius deps --verify`. Deleting the lock is required because
   cyrius keeps an old tag's commit line after a tag bump (since 6.6.20).
-  That gives **113 stdlib files** (68 changed at 1.3.1; the file list is
-  unchanged since 6.6.20), plus `lib/ai-hwaccel.cyr` and
-  `lib/bayan-json.cyr` from the two git deps: **115 hashed lock entries,
-  two commit pins**, and a trailing `cyrius 6.7.18` line.
-- **`[deps] stdlib`** (10 modules): `syscalls`, `string`, `alloc`, `io`,
-  `result`, `vec`, `sys`, `sakshi`, `assert` (tests), `bench` (benches).
+  That gives **124 stdlib files** (113 at 6.7.18; 11 are new, none left),
+  plus `lib/ai-hwaccel.cyr` and
+  `lib/bayan-json.cyr` from the two git deps: **126 hashed lock entries,
+  two commit pins**, and a trailing `cyrius 6.7.24` line.
+- **`[deps] stdlib`** (11 modules): `syscalls`, `string`, `alloc`, `io`,
+  `result`, `vec`, `sys`, `sakshi`, `freelist` (`gpu.cyr`, since 1.4.0),
+  `assert` (tests), `bench` (benches).
   This is mihi's own build footprint and nothing else. Since cyrius
   6.6.18 the published sidecar is derived by `distlib`'s compile-verify,
   so this list no longer reaches consumers. Cut from 20 at 1.2.8: `fmt`,
@@ -379,28 +395,29 @@ gate), M5 (iam consumer), M6 (chakshu consumer). Signatures, return
 shapes, and error semantics are now contract. Post-freeze work has all
 been additive or internal: AGNOS build-target branches (1.1.2), the
 `sys.cyr` rewire (1.1.3), the CPUID CPU-model path (1.2.0 / 1.2.1), and
-the log-level clamp (1.2.2). The one break was forced by the toolchain:
+the AGNOS GPU (1.4.0). The one break was forced by the toolchain:
 `mihi_uname`'s value-form `Result` (1.2.6).
 
 - `src/types.cyr` (4 lines) — shared types (empty; `MihiInfo` deferred per ADR 0001)
 - `src/io.cyr` (322) — `_mihi_read_probe_file`, the one `/proc` + `/sys` read path, and since 1.3.2 the shared scanners `_mihi_find_line_prefix` / `_mihi_parse_uint`, the regular-file rule (stat + `O_NOCTTY` + fstat) and `MIHI_IO_BLOCK` ([ADR 0003](../adr/0003-shared-probe-read.md) amendment): looped reads, bounded `-EINTR` retry, truncation detection (`MIHI_IO_WHOLE` vs `MIHI_IO_PREFIX`), `O_NONBLOCK` + `O_CLOEXEC`. Added at 1.2.3 per [ADR 0003](../adr/0003-shared-probe-read.md); inert on AGNOS
-- `src/cpu.cyr` (452) — `mihi_cpu_arch` ✅ + `mihi_cpu_count` ✅ + `mihi_cpu_model` ✅ (+ `mihi_parse_cpu_range` / `mihi_parse_cpu_model` pure-function helpers, and `mihi_cpu_model_cpuid` / `mihi_cpu_brand_fill` — the x86 CPUID brand-string path the AGNOS build dispatches to)
+- `src/cpu.cyr` (453) — `mihi_cpu_arch` ✅ + `mihi_cpu_count` ✅ + `mihi_cpu_model` ✅ (+ `mihi_parse_cpu_range` / `mihi_parse_cpu_model` pure-function helpers, and `mihi_cpu_model_cpuid` / `mihi_cpu_brand_fill` — the x86 CPUID brand-string path the AGNOS build dispatches to)
 - `src/mem.cyr` (147) — `mihi_mem_total` ✅ + `mihi_mem_free` ✅ (+ `mihi_find_meminfo_field` / `mihi_parse_meminfo_kb` / `mihi_extract_meminfo_bytes` helpers)
 - `src/kernel.cyr` (145) — `mihi_uname` wrapper over `sys_uname` (`Result`-wrapped since 1.1.3; **value-form pair since 1.2.6** — callers bind `var t, v =`, see the contract block on the function) + `mihi_kernel_name` ✅ + `mihi_kernel_version` ✅
 - `src/host.cyr` (234) — `mihi_hostname` ✅ + `mihi_uptime_secs` ✅ + `mihi_distro` ✅ (+ `mihi_parse_uptime_secs` / `mihi_find_osrelease_key` / `mihi_parse_osrelease_value` helpers)
-- `src/gpu.cyr` (188) — `mihi_gpu_count` ✅ + `mihi_gpu_name` ✅ + `mihi_gpu_memory_bytes` ✅ + `mihi_gpu_family` ✅ + `mihi_gpu_type` ✅ (module-level singleton cache via `_mihi_gpu_ensure`; first call runs `registry_detect_no_exec()` under a save/clamp/restore of the caller's `sakshi` log level)
+- `src/gpu.cyr` (224) — `mihi_gpu_count` ✅ + `mihi_gpu_name` ✅ + `mihi_gpu_memory_bytes` ✅ + `mihi_gpu_family` ✅ + `mihi_gpu_type` ✅ (module-level singleton cache via `_mihi_gpu_ensure`; first call runs `registry_detect_no_exec()`, whose memory comes from the freelist heap so that the caller's `alloc_reset()` or allocation scope cannot take it back)
 - `src/main.cyr` (24) — convenience re-export (consumed by smoke + tests; not in distlib bundle)
-- `programs/agnos_probe.cyr` (65) — the AGNOS-clean probe subset (no `gpu.cyr`, so no ai-hwaccel); prints raw values with no early return so one QEMU boot shows the whole surface. Driven by `scripts/mihi-agnos-verify.py`
-- `programs/smoke.cyr` (120) — smoke binary (Linux + aarch64 only — see the 1.2.4 note); prints `kernel / release / arch / host / model / cpus / mem MiB / free MiB / uptime / distro / gpu cnt / gpu / gpu MiB`
-- `dist/mihi.cyr` (1521 lines; 1492 by `cyrius distlib`'s own count) — the consumable bundle, opening with a compile-verified `# Requires` block; `dist/mihi.deps` is the stdlib-leaf sidecar beside it (`sys`, `syscalls`), both CI-gated against drift
+- `programs/agnos_probe.cyr` (72) — the non-GPU probes (no `gpu.cyr`, so no ai-hwaccel); prints raw values with no early return so one QEMU boot shows the whole surface. Driven by `scripts/mihi-agnos-verify.py`
+- `programs/smoke.cyr` (121) — smoke binary for Linux (x86_64, aarch64) and AGNOS, where it crashed at 1.2.4 (1.3.2 and 1.4.0 run); prints `kernel / release / arch / host / model / cpus / mem MiB / free MiB / uptime / distro / gpu cnt / gpu / gpu MiB`
+- `dist/mihi.cyr` (1558 lines; 1529 by `cyrius distlib`'s own count) — the consumable bundle, opening with a compile-verified `# Requires` block; `dist/mihi.deps` is the stdlib-leaf sidecar beside it (`sys`, `syscalls`), both CI-gated against drift
 - `cpu.cyr`, `mem.cyr`, `kernel.cyr` and `host.cyr` each `include "lib/sys.cyr"` (1.2.8). A no-op in mihi's own build; in the bundle it seeds the sidecar — see [architecture 001](../architecture/001-bundle-and-dependency-shape.md)
 
 ## Tests
 
-- `tests/mihi.tcyr` — primary suite: **214 assertions on x86** (143
-  through 1.3.1; the aarch64 count has not been re-run since 1.2.4's
-  144, which dropped the 5 CPUID-vs-`/proc` assertions and added 6
-  device-tree ones). Slice G (1.3.2) has one group per 2026-10-29 code
+- `tests/mihi.tcyr` — primary suite: **244 assertions on x86** (214 at
+  1.3.2) and **232 on aarch64**, where the device-tree group counts as one
+  skip on a host without a device tree. 1.4.0 added groups for the AGNOS
+  GPU record and for the cache outliving the caller's memory, and rewrote
+  the 1.2.2 log-level group: mihi now leaves the levels alone. Slice G (1.3.2) has one group per 2026-10-29 code
   finding, each naming the 1.3.1 result. (104 from the 0.5.0 hardening push, 4 from the 0.6.0 audit
   regressions, 5 from the 1.2.0 CPUID work, 3 from the 1.2.2 log-level
   clamp, 21 from the 1.2.3 audit — Slice F, 6+ from the 1.2.4 arm64
@@ -417,10 +434,9 @@ the log-level clamp (1.2.2). The one break was forced by the toolchain:
   `/proc/uptime` + `/etc/os-release` reads. Slice E (M3): synthetic
   registry CPU-only count + accessors, synthetic CPU+ROCm registry
   with name/memory/family/type assertions, out-of-range idx sentinel
-  returns, live `registry_detect_no_exec()` smoke, and (1.2.2) the
-  assertion that a live detect leaves the caller's `sakshi` level
-  exactly as it found it — a verbose caller restored, a quiet caller
-  never raised.
+  returns, live `registry_detect_no_exec()` smoke, and the assertion
+  that a live detect leaves the caller's `sakshi` level exactly as it
+  found it.
 - **Slice F (1.2.3 audit regressions)**: `_mihi_read_probe_file`'s
   truncation split (WHOLE errors, PREFIX accepts a filled buffer),
   missing-path and zero-`cap` sentinels, probes returning an error
@@ -444,27 +460,47 @@ the log-level clamp (1.2.2). The one break was forced by the toolchain:
 cyrius deps
 cyrius build programs/smoke.cyr build/mihi-smoke
 ./build/mihi-smoke            # 11+ lines incl. gpu cnt / gpu / gpu MiB + "mihi smoke ok", exit 0, empty stderr
-cyrius test tests/mihi.tcyr   # 214/214 pass
+cyrius test tests/mihi.tcyr   # 244/244 pass
+cyrius test --aarch64 tests/mihi.tcyr   # 232 pass, 1 skipped; needs qemu-user
 cyrius fuzz tests/mihi.fcyr   # 180,000 checks; also --bounds, --poison
-cyrius build --agnos programs/agnos_probe.cyr build/mihi-agnos-probe   # sovereign-target cross-build (smoke links gpu.cyr, which agnos can't run)
+cyrius build --agnos programs/agnos_probe.cyr build/mihi-agnos-probe   # sovereign-target cross-build
+cyrius build --agnos programs/smoke.cyr build/mihi-agnos-smoke
+python3 scripts/mihi-agnos-verify.py   # boots AGNOS in QEMU and runs both
 ```
 
-Build is clean as of 1.3.1 / cyrius 6.7.18 / ai-hwaccel 2.5.5 / bayan
-1.11.1. The manifest pin and the installed wrapper agree, `lib/`
+Build is clean as of 1.4.0 / cyrius 6.7.24 / ai-hwaccel 2.6.0 / bayan
+1.11.7. The manifest pin and the installed wrapper agree, `lib/`
 matches the pinned snapshot exactly, and smoke's stderr is empty
-(ai-hwaccel's detect logging is clamped for the one detect call; see
-the 1.2.2 note above). The smoke build, the test build and all three
-cross-target builds print **0 warnings**, and so do the benches.
-Sizes: smoke 597,680 B, `CYRIUS_DCE=1` smoke 237,232 B (593,520 /
-237,168 B at 1.3.1). Benchmarks were re-baselined at the 1.3.2 audit:
-`cdcd15b` (1.3.1 on 6.7.18) and `cdcd15b-dirty` (1.3.2) in
-`docs/benchmarks/history.csv`. The previous rows were from `188a7d3`
-(1.2.3).
+(ai-hwaccel's own WARN threshold holds its detect lines back). The smoke
+build, the test build, the cross-target builds and the benches print
+**0 warnings**. `cyrius deps` prints one note, that ai-hwaccel wants bayan
+1.11.9 and mihi's 1.11.7 is used; that is intended.
+Sizes: smoke 492,104 B, `CYRIUS_DCE=1` smoke 165,912 B (597,680 /
+237,232 B at 1.3.2).
+
+Benchmarks: the last rows in `docs/benchmarks/history.csv` are 1.3.2's. The
+host was busy at the 1.4.0 cut (load about 45 on 16 cores), so no rows were
+added; 1.3.2 and 1.4.0 were compared in alternating runs instead, and the
+CHANGELOG has the ratios.
+
+### Runs on other targets
+
+| Date | Target | Host | Pins | Result |
+|---|---|---|---|---|
+| 2026-12-25 | AGNOS 1.58.2, QEMU + KVM, 1 CPU, 512 MiB | archaemenid | 1.4.0 | `agnos_probe` prints every fact, `smoke` reaches its last line with `gpu cnt: 0` (QEMU has no GPU). The control, 1.2.2's `mem.cyr`, prints `free B: -1` in the same boot |
+| 2026-12-25 | the same, CPU without CPUID brand leaves (`MIHI_AGNOS_NO_BRAND=1`) | archaemenid | 1.4.0 | no model reported (B-8); 1.3.1 returned an empty string there |
+| 2026-12-25 | aarch64, `qemu-aarch64` 11.1.4 | archaemenid | 1.4.0 | suite 232 passed, 1 skipped (no device tree); fuzz 180,000 checks |
+| 2026-08-23 | arm64 board (agnosarm, Raspberry Pi 4) | — | 1.2.4 | suite 144 passed; not run since |
+
+With a made-up device tree mounted, the aarch64 build reads the model from
+it. One assertion of that group cannot pass under `qemu-aarch64`: the
+emulator serves its own `/proc/cpuinfo`, with a `model name` line that the
+arm64 kernel does not print.
 
 Expected output that is not mihi's to fix:
 
-- `cyrius distlib`: `O_CLOEXEC`, `O_NONBLOCK`, `EINTR` undefined on
-  `x86_64-windows`. mihi does not target Windows.
+- `cyrius distlib`: `O_CLOEXEC`, `O_NONBLOCK`, `EINTR`, `sys_stat`,
+  `sys_fstat` undefined on `x86_64-windows`. mihi does not target Windows.
 - In a *consumer* that does not supply bayan: ten `undefined function
   'bayan_json_v_*'` from `lib/ai-hwaccel.cyr` (seven before ai-hwaccel
   2.5.5), unreachable and removed by DCE. mihi's own builds do not print them: the
@@ -478,28 +514,36 @@ static data" warning 1.2.8–1.3.0 carried; both were fixed upstream.
 
 Direct (declared in `cyrius.cyml`):
 
-- **stdlib** — the 10 leaves mihi's own sources call: `syscalls`, `string`, `alloc`, `io`, `result` (`mihi_uname`'s return), `vec` and `sakshi` (`gpu.cyr`), `sys`, plus `assert` for the tests and `bench` for the benches. Consumers do not inherit the list: their copy of mihi's needs is `dist/mihi.deps`, derived by `distlib`. `bayan` left at 1.2.5 and must never come back as a stdlib leaf; see [architecture 001](../architecture/001-bundle-and-dependency-shape.md).
+- **stdlib** — the 11 leaves mihi's own sources call: `syscalls`, `string`, `alloc`, `io`, `result` (`mihi_uname`'s return), `vec`, `freelist` and `sakshi` (`gpu.cyr` and its tests), `sys`, plus `assert` for the tests and `bench` for the benches. Consumers do not inherit the list: their copy of mihi's needs is `dist/mihi.deps`, derived by `distlib`. `bayan` left at 1.2.5 and must never come back as a stdlib leaf; see [architecture 001](../architecture/001-bundle-and-dependency-shape.md).
 - **`sys` (stdlib)** — the `uname(2)` / `sysinfo(2)` plumbing, with per-target `UTS_*` / `SI_*` offsets for Linux **and** AGNOS. mihi's four identity probes (kernel name / kernel version / cpu arch / hostname) share one `sys_uname` call. This replaced the `[deps.agnosys]` git dep at 1.1.3, when cyrius retired the stale stdlib agnosys snapshot at 6.2.37. See [ADR 0001](../adr/0001-shared-uts-buffer.md).
-- **ai-hwaccel 2.4.2** (git dep) — accelerator detection. 2.2.5 was the first release with the no-exec contract (`registry_detect_no_exec()` masks off the subprocess-shelling backends); without it mihi couldn't honor the "probes are pure reads" rule. At 2.4.2 `backend_uses_exec` (`src/types.cyr`) returns 1 for **six of 18** backends: CUDA, Gaudi, Neuron, Intel oneAPI, Cerebras, Graphcore. Windows (2.3.25), Apple (2.3.27) and Vulkan (2.3.29) became native. Vulkan's no-exec path is a `/sys/class/drm` scan that reports NVIDIA and Intel cards and leaves `amdgpu` to ROCm, so it adds no duplicate on AMD hosts. `BACKEND_AGNOS_GPU` is reserved with **no detector dispatch wired yet**, so it is inert for mihi. Of the 2.3.x symbol de-collisions only `hw_registry_new` reaches mihi, in the test suite's synthetic registries. 2.4.2's bundle opens with its own compile-verified `# Requires` block (12 leaves). **Known wrong value:** its `detect_tpu` types every `/sys/class/accel/accelN` node but amdxdna's as a "Google TPU v4", driver unchecked, so an Intel NPU (`intel_vpu`), Gaudi or Cloud AI 100 node shows up as a phantom TPU. Fixed in 2.5.5, which needs cyrius ≥ 6.7.16. Pin history: 2.2.5 (0.4.0) → 2.2.6 (0.4.1) → 2.3.18 (1.2.2) → 2.3.19 (1.2.5, forced: it moves the bundle onto canonical `bayan_json_v_*` names) → 2.3.22 (1.2.6) → 2.4.2 (1.2.8, the release that pins cyrius 6.6.20; kept at 1.3.0, since no release pins 6.7.9 and 2.5.5 needs ≥ 6.7.16).
-- **bayan 1.11.1** (git dep, `optional = true`, `[features] default = ["bayan"]`) — the thin `dist/bayan-json.cyr` module only, at the latest tag: the commit ai-hwaccel 2.5.5 pins and cyrius 6.7.18 folds (it pins 6.7.16 itself). It requires `math`, `slice` and `hashseed`, all in the vendored snapshot. mihi calls nothing in it. bayan ships its JSON code as its own module so a consumer can take only that. mihi takes it for the unreachable `bayan_json_v_*` names `dist/ai-hwaccel.cyr` references, and distlib's compile-verify resolves them to it, so mihi's sidecar never names the full bayan (measured on 6.6.20, 6.7.9 and 6.7.18). Optional, so consumers never resolve it (verified: no bayan pin or file in a consumer). Added at 1.2.8 (1.5.12), 1.5.14 at 1.3.0, 1.11.1 at 1.3.1; the full reasoning is in [architecture 001](../architecture/001-bundle-and-dependency-shape.md).
+- **ai-hwaccel 2.6.0** (git dep) — accelerator detection. 2.2.5 was the first release with the no-exec contract; without it mihi couldn't honor the "probes are pure reads" rule. `registry_detect_no_exec()` drops the two backends that find nothing without a tool (CUDA, Intel oneAPI) and runs the others with their tool runs skipped. Re-checked at runtime for 2.6.0: with logging stand-ins for its nine tools first on `PATH`, smoke and the suite run none, and a control that calls `registry_detect()` runs seven. Vulkan's no-exec path is a `/sys/class/drm` scan that reports NVIDIA and Intel cards and leaves `amdgpu` to ROCm, so it adds no duplicate on AMD hosts. What 2.5.7 and 2.6.0 changed for mihi: a powered-off GPU is left asleep; Groq cards are counted one by one from the PCI list; the Samsung and MediaTek NPUs are looked for under the names their drivers use; on AGNOS the kernel's GPU is found. Pin history: 2.2.5 (0.4.0) → 2.2.6 (0.4.1) → 2.3.18 (1.2.2) → 2.3.19 (1.2.5, forced: it moves the bundle onto canonical `bayan_json_v_*` names) → 2.3.22 (1.2.6) → 2.4.2 (1.2.8) → 2.5.5 (1.3.1) → 2.6.0 (1.4.0).
+- **bayan 1.11.7** (git dep, `optional = true`, `[features] default = ["bayan"]`) — the thin `dist/bayan-json.cyr` module only, at the tag cyrius 6.7.24 folds into its stdlib. ai-hwaccel 2.6.0 names 1.11.9, which needs cyrius 6.8.1. It requires `math`, `slice` and `hashseed`, all in the vendored snapshot. mihi calls nothing in it. bayan ships its JSON code as its own module so a consumer can take only that. mihi takes it for the unreachable `bayan_json_v_*` names `dist/ai-hwaccel.cyr` references, and distlib's compile-verify resolves them to it, so mihi's sidecar never names the full bayan (measured on 6.6.20, 6.7.9, 6.7.18 and 6.7.24). Optional, so consumers never resolve it (verified: no bayan pin or file in a consumer). Added at 1.2.8 (1.5.12), 1.5.14 at 1.3.0, 1.11.1 at 1.3.1, 1.11.7 at 1.4.0; the full reasoning is in [architecture 001](../architecture/001-bundle-and-dependency-shape.md).
 
 ## Consumers
 
 - [`iam`](https://github.com/MacCracken/iam) ✅ — first consumer
-  integrated as of iam-0.9.0 (2026-05-19); at iam-1.1.5 it pins
-  `[deps.mihi] tag = "1.2.1"`. Consumes the full mihi probe surface
+  integrated as of iam-0.9.0 (2026-05-19); at iam-1.2.1 it pins
+  `[deps.mihi] tag = "1.3.2"`. Consumes the full mihi probe surface
   (kernel / cpu / mem / host / gpu) end-to-end, and is the runtime
   proof for the AGNOS work (1.1.2 / 1.2.0 / 1.2.1 were all verified
   through iam under QEMU).
 - [`chakshu`](https://github.com/MacCracken/chakshu) ✅ — second
   consumer integrated as of chakshu-0.6.0 (2026-05-20); at
-  chakshu-0.7.11 it pins `[deps.mihi] tag = "1.2.1"`. Consumes mihi for
+  chakshu-0.12.1 it pins `[deps.mihi] tag = "1.3.2"`. Consumes mihi for
   all identity / static-fact reads (hostname, kernel, distro, CPU
   model, core count, total/available memory, uptime,
   GPU/accelerators); chakshu owns per-frame deltas (CPU%, disk rate,
   network rate, per-pid stats). This integration closed mihi's M6 gate.
 
-**Repinning to 1.3.1** is three pins in one commit: `[deps.mihi] tag =
+**Repinning to 1.4.0** is three pins in one commit: `[deps.mihi] tag =
+"1.4.0"`, `[deps.ai-hwaccel] tag = "2.6.0"` and `cyrius = "6.7.24"`. mihi
+needs cyrius 6.7.21 or newer, and ai-hwaccel 2.5.5 or newer to keep detect
+lines off stderr. The sidecar is unchanged. `mihi_gpu_type` can now also
+return `ACCEL_AGNOS_GPU`. Scratch copies of iam 1.2.1 and chakshu 0.12.1
+build for Linux and AGNOS against this tree with no source edit, and iam's
+prints the same facts.
+
+**Repinning to 1.3.1** was three pins in one commit: `[deps.mihi] tag =
 "1.3.1"`, `[deps.ai-hwaccel] tag = "2.5.5"` and `cyrius = "6.7.18"`.
 ai-hwaccel 2.5.5 does not build on a pin older than 6.7.16. The sidecar
 is unchanged. `mihi_gpu_type` can now also return `ACCEL_GAUDI`,
@@ -520,7 +564,7 @@ syscalls`, so a consumer that used a leaf it only received through mihi's
 old 20-leaf sidecar must declare it. And `mihi_gpu_type` can return
 `ACCEL_VULKAN`, `ACCEL_METAL` or `ACCEL_APPLE_NPU` on Linux.
 
-Both consumers still pin 1.2.1, so they also cross the 1.2.6 break:
+A consumer coming from 1.2.5 or older also crosses the 1.2.6 break:
 
 **Repinning to 1.2.6 requires a source edit, not just a tag bump.**
 cyrius 6.6.0's value-form `Result` changes `mihi_uname`'s arity, so
@@ -565,8 +609,8 @@ Planned for post-v1.0:
 changes have to respect the contract or wait for v2.0. No internal
 work planned; the loop becomes (a) responding to consumer-side
 issues that surface in iam / chakshu / future consumers, (b) tracking
-upstream ai-hwaccel for dep bumps (current pin: 2.5.5) and cyrius for
-toolchain pins (current: 6.7.18), (c) absorbing additions that fit the
+upstream ai-hwaccel for dep bumps (current pin: 2.6.0) and cyrius for
+toolchain pins (current: 6.7.24), (c) absorbing additions that fit the
 "tell me about this box" surface without breaking signatures
 (additive-only).
 
@@ -576,31 +620,15 @@ the toolchain and its vendored stdlib snapshot cannot be split. The
 break is one bind at one call site, it fails loudly at compile time,
 and it is the only signature mihi has ever had to move post-1.0.
 
-Open follow-up from 1.2.2: **`BACKEND_AGNOS_GPU`.** ai-hwaccel 2.3.x
-reserves the backend id and gives it an `ACCEL_AGNOS_GPU` type, but
-ships no detector for it — when upstream wires one, mihi's gpu probes
-gain accelerator identity on the sovereign target for free (they
-already run the no-exec mask that includes it). Worth a smoke pass on
-agnos at that point; nothing to do until then.
-
 Closed at 1.3.1: **the phantom TPU** (opened at 1.3.0). ai-hwaccel 2.5.5
 classifies `/sys/class/accel` nodes by driver and PCI vendor. Still
 worth a smoke run on a Core Ultra or other `/sys/class/accel` host; none
 was available, so the fix is read from source, not measured here.
 
-Open from the 1.3.2 audit — **ai-hwaccel's no-exec PCIe pass powers a
-D3cold GPU back on** (U-1). `enrich_pcie` reads `max_link_width`, which
-the kernel serves through `pci_config_pm_runtime_get()`: it resumes a
-suspended parent bridge, and the device when it is in D3cold. So on an AMD
-hybrid laptop, `mihi_gpu_count()` powers an idle dGPU back up. Filed
-upstream as ai-hwaccel `docs/development/issues/2026-10-30-no-exec-pcie-pass-resumes-powered-off-gpu.md`.
-
-Open follow-up from 1.3.1: **the log-level clamp in `_mihi_gpu_ensure()`.**
-Since ai-hwaccel 2.5.5 keeps its own WARN threshold, the clamp changes
-nothing by default. What it still does is cap a consumer that raised
-ai-hwaccel's level with `hwlog_set_level`, for mihi's one detect call.
-Removing it is a behaviour decision (and the 1.2.2 tests pin the
-save / restore), so it was left alone.
+Closed at 1.4.0: the AGNOS GPU detector (open since 1.2.2), the log-level
+clamp (open since 1.3.1) and the powered-off GPU that detection woke (audit
+U-1). What is left of them needs hardware: an AGNOS machine with a GPU, and
+a hybrid laptop. Both are in [`roadmap.md`](roadmap.md) 1.4.x.
 
 Anything outside the v1.0 contract — Windows / macOS, network probes,
 monitoring concerns — stays out of scope per `roadmap.md`. If a new

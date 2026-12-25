@@ -4,6 +4,112 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-24 — cyrius 6.7.24, the GPU on AGNOS, a cache that outlives the caller's memory
+
+cyrius 6.7.18 → 6.7.24, ai-hwaccel 2.5.5 → 2.6.0, bayan 1.11.1 → 1.11.7. No
+signature changed. Three faults are repaired, and the AGNOS and aarch64 builds
+were run, where 1.3.2 only compiled them. The suite goes from 214 to 244
+assertions.
+
+**A consumer needs cyrius 6.7.21 or newer** and ai-hwaccel 2.5.5 or newer.
+Tested with 6.7.24 and 2.6.0.
+
+### Fixed
+
+- **`mihi_gpu_*` crashed after an `alloc_reset()`.** The first gpu probe
+  builds a list of devices and mihi keeps it. The list was in the caller's
+  heap, so a caller that took its heap memory back took the list too, and the
+  next gpu probe read freed memory (a segmentation fault, reproduced with
+  1.3.2). On cyrius 6.7.19 and newer the end of an allocation scope
+  (`alloc_push`) did the same. The list is now on the freelist heap, which
+  neither reaches. What is left: once the program has started a thread, or
+  inside 16 nested scopes, cyrius refuses a further scope, and a list first
+  built there is still in the caller's memory.
+- **A GPU that is powered off stays asleep** (audit U-1). On a laptop whose
+  second GPU is off, the first gpu probe made the kernel power it up. The
+  repair is ai-hwaccel 2.5.7's: a sleeping GPU is still counted, with name and
+  memory, but its PCIe link is not read. No such laptop was available to
+  confirm it.
+- **Groq, Samsung and MediaTek accelerators** (ai-hwaccel 2.6.0). Groq cards are
+  counted one by one from the kernel's PCI list, where any number of cards
+  counted as one. The Samsung and MediaTek NPUs are looked for under the names
+  their drivers use. None of these has been seen on hardware.
+
+### Added
+
+- **The GPU on AGNOS.** `mihi_gpu_*` ask the AGNOS kernel for the GPU it drives
+  (its `gpu_caps` syscall, through ai-hwaccel 2.6.0): name, memory, and the type
+  `ACCEL_AGNOS_GPU`. Through 1.3.2 they found nothing there. It is not quite a
+  read without effects: by the kernel's source, the first `gpu_caps` call also
+  reserves and clears the kernel's two blit buffers, if nothing has blitted
+  yet. The screen does not change. Tested on a hand-made kernel record; QEMU
+  has no GPU, and no AGNOS machine with one has run it yet.
+- **CI runs the suite and the fuzz harness as aarch64 programs** under
+  `qemu-aarch64`. The suite failed on any aarch64 host without a device tree;
+  it now expects the documented null there and skips the device-tree group.
+- **`scripts/mihi-agnos-verify.py` also runs `programs/smoke.cyr`**, gpu
+  probes included, and `MIHI_AGNOS_NO_BRAND=1` boots a CPU without the CPUID
+  brand leaves. CI builds smoke for AGNOS too.
+
+### Changed
+
+- **mihi no longer touches the log level.** From 1.2.2 to 1.3.2 it lowered
+  `sakshi`'s level to WARN during detection. ai-hwaccel has kept its own
+  threshold (WARN) since 2.5.5, so by default nothing more is printed. A
+  consumer that raises both levels now gets the detection lines it asked for.
+- **The CI and release workflows download the cyrius installer first and then
+  run it.** With `curl … | sh`, a failed download was an empty script that
+  succeeded.
+- The test suite and the three bench programs exit through `SYS_EXIT`, not a
+  literal 60, which is another syscall on AGNOS.
+- `lib/` was re-vendored from empty: 124 stdlib files, 11 of them new.
+- **Docs:** `docs/sources.md` no longer calls os-release's `ID` mandatory
+  (os-release(5) makes both keys optional), and says what the gpu probes read
+  on AGNOS. README and SECURITY.md left out sources that earlier releases
+  read too: `/etc/os-release`, `/dev`, the files that mark a container and, in a
+  Kubernetes pod, the environment variable `NVIDIA_VISIBLE_DEVICES` and the
+  file with the pod's namespace (the first gpu probe reads both, through
+  ai-hwaccel; no mihi probe returns them). They are named now, and the README
+  no longer calls every probe a pure read. ADR 0002 has three amendments; it
+  had said that heap memory is never taken back. The roadmap's 1.6.x items are
+  done, and what is left of 1.4.x needs hardware.
+
+### Verified
+
+- **AGNOS 1.58.2 in QEMU** (KVM, 1 CPU): every probe answers, and
+  `programs/smoke.cyr`, which crashed there when 1.2.4 was made, runs to its
+  end (1.3.2's does too). With 1.2.2's memory code as the control, `free B:`
+  is -1 in the same boot. On a CPU without brand leaves mihi reports no model,
+  where 1.3.1 returned an empty string: its buffer held another leaf's
+  registers, and the first byte was a NUL. That is 1.3.2's B-8 repair, seen
+  running for the first time.
+- **aarch64 under `qemu-aarch64`**: 232 assertions pass and one group is
+  skipped; 180,000 fuzz checks pass.
+- **No process is started**: with logging stand-ins for the nine tools
+  ai-hwaccel 2.6.0 can run, smoke and the suite call none.
+- **iam 1.2.1 and chakshu 0.12.1**, in copies moved to these three versions,
+  build for Linux and AGNOS and pass their suites (141 and 370) without a source
+  edit.
+
+### Performance and size
+
+1.3.2 against 1.4.0, alternating runs on one busy host (load about 45 on 16
+cores), so trust the ratios and not the times. Medians of 25 runs each, and of
+400 for the first row:
+
+| | 1.3.2 | 1.4.0 | |
+|---|---:|---:|---:|
+| `gpu/count_cold` (once per process) | 1.85 ms | 2.01 ms | +9% |
+| `gpu/count_warm` | 70 ns | 42 ns | −40% |
+| `probe/mihi_uname` | 2.24 µs | 1.98 µs | −11% |
+| the six `/proc`, `/sys` and `/etc` probes | | | −5% to +2% |
+| the seven parsers | 100 – 711 ns | 42 – 323 ns | −48% to −58% |
+
+- Most of the +9% is the list's own heap: without it the same build takes
+  1.88 ms. The gains come from the compiler; that code did not change.
+- `programs/smoke.cyr` is 492,104 B, from 597,680 B; with `CYRIUS_DCE=1`
+  165,912 B, from 237,232 B.
+
 ## [1.3.2] — 2026-10-29 — P(-1) audit and hardening sweep
 
 The third full audit:

@@ -4,7 +4,7 @@
 # bench_start/stop overhead (~240 ns per pair on x86_64 Linux), which
 # matters because every parser here is sub-microsecond. Numbers
 # capture the parse-only cost — what you'd pay if the data were
-# already in memory (e.g. AGNOS-native boot-info path).
+# already in memory.
 
 include "src/main.cyr"
 
@@ -156,4 +156,4 @@ bench_batch_stop(b_orv, 500000);
 bench_report(b_orv);
 
 println("=== parsers done ===");
-syscall(60, 0);
+syscall(SYS_EXIT, 0);

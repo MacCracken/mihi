@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # mihi-agnos-verify — prove mihi's own probe surface on the REAL agnos kernel in
-# QEMU, with a control arm that fails.
+# QEMU: the non-GPU probes one by one, then programs/smoke.cyr with the GPU
+# probes, and optionally a control arm that fails.
 #
 # ⭐ WHAT THIS EXISTS TO SETTLE. mihi 1.2.3 (audit finding A-5) gave
 # `mihi_mem_free` the AGNOS arm it never had: before it, that probe fell through
@@ -16,25 +17,33 @@
 #   /bin/mihismc  — programs/agnos_probe.cyr built from the 1.2.2 source.
 #                   MUST print "free B:  -1".
 #   /bin/mihism   — the same program built from this working tree.
-#                   MUST print a positive "free B:" and reach "probe ok".
+#                   MUST print a positive "free B:" and a CPU model, and reach
+#                   "probe ok".
+#   /bin/mihisk   — programs/smoke.cyr built from this working tree. MUST print
+#                   a "gpu cnt:" of 0 or more and reach "mihi smoke ok". QEMU
+#                   has no GPU the kernel drives, so 0 is what it prints there.
+#                   (Through 1.3.2 this script did not run smoke: at 1.2.4 it
+#                   faulted here before its first println, `run: exit 142`.)
 #
-# ⛔ The vehicle is programs/agnos_probe.cyr, NOT programs/smoke.cyr. smoke
-# links src/gpu.cyr and therefore the ai-hwaccel bundle, which is mihi's
-# standing agnos blocker; built --agnos it faults before its first println
-# (`run: exit 142`, measured here 2026-08-23 for the 1.2.2 binary and this
-# tree's alike). agnos_probe includes only the five agnos-clean modules.
+# All run in ONE boot, control first, so the arms are taken under identical
+# conditions. PASS requires the control, if there is one, to fail in the
+# expected way AND the new binaries to succeed — a green control means the
+# harness is measuring nothing and the run is reported as inconclusive, not as
+# a pass.
 #
-# Both run in ONE boot, control first, so the pair is taken under identical
-# conditions. PASS requires the control to fail in the expected way AND the
-# new binary to succeed — a green control means the harness is measuring
-# nothing and the run is reported as inconclusive, not as a pass.
+# MIHI_AGNOS_NO_BRAND=1 boots a CPU without the CPUID brand leaves (audit B-8:
+# an Intel CPU whose highest extended leaf is 0x80000001). There the model MUST
+# be "(null)" and smoke MUST stop at it. The leaves answer with another leaf's
+# registers there, and 1.3.1 returned an empty string as the model.
 #
 # Prereqs:
 #   agnos/build/agnos            (sh scripts/build.sh in agnos)
 #   agnos/build/rootfs/bin/agnsh (sh scripts/burn/stage-tools.sh --build)
 #   gnoboot/build/BOOTX64.EFI
 #   build/mihi-agnos-probe (cyrius build --agnos programs/agnos_probe.cyr ...)
-#   MIHI_AGNOS_PROBE / MIHI_AGNOS_PROBE_CONTROL env vars override the paths.
+#   build/mihi-agnos-smoke (cyrius build --agnos programs/smoke.cyr ...)
+#   MIHI_AGNOS_PROBE / MIHI_AGNOS_SMOKE override the two paths, and
+#   MIHI_AGNOS_PROBE_CONTROL names the control, which is off without it.
 #
 # Modeled on owl/scripts/owl-agnos-verify.py and agnos/scripts/harness/*.
 import socket, subprocess, sys, time, os
@@ -46,7 +55,10 @@ GNOBOOT = os.environ.get("GNOBOOT_ROOT", os.path.join(REPOS, "gnoboot")) + "/bui
 AGNOS   = os.path.join(AGNOS_ROOT, "build/agnos")
 ROOTFS  = os.path.join(AGNOS_ROOT, "build/rootfs")
 PROBE   = os.environ.get("MIHI_AGNOS_PROBE", os.path.join(MIHI, "build/mihi-agnos-probe"))
+SMOKE   = os.environ.get("MIHI_AGNOS_SMOKE", os.path.join(MIHI, "build/mihi-agnos-smoke"))
 CTRL    = os.environ.get("MIHI_AGNOS_PROBE_CONTROL", "")
+NO_BRAND = os.environ.get("MIHI_AGNOS_NO_BRAND", "") == "1"
+CPU     = "host,vendor=GenuineIntel,level=0xd,xlevel=0x80000001" if NO_BRAND else "host"
 WORK    = os.path.join(MIHI, "build/mihi-agnos-verify")
 SEED    = os.path.join(WORK, "seed")
 IMG     = os.path.join(WORK, "agnos-mihi.img")
@@ -62,7 +74,7 @@ def need(*paths):
     for path in paths:
         if not os.path.exists(path):
             p("FAIL: missing", path); sys.exit(1)
-need(GNOBOOT, AGNOS, PROBE, os.path.join(ROOTFS, "bin/agnsh"))
+need(GNOBOOT, AGNOS, PROBE, SMOKE, os.path.join(ROOTFS, "bin/agnsh"))
 if CTRL and not os.path.exists(CTRL):
     p("FAIL: control binary named but missing:", CTRL); sys.exit(1)
 
@@ -86,6 +98,8 @@ subprocess.run(["rm","-rf",WORK]); os.makedirs(WORK, exist_ok=True)
 subprocess.run(["cp","-a",ROOTFS,SEED])
 subprocess.run(["cp",PROBE,os.path.join(SEED,"bin/mihism")])
 os.chmod(os.path.join(SEED,"bin/mihism"), 0o755)
+subprocess.run(["cp",SMOKE,os.path.join(SEED,"bin/mihisk")])
+os.chmod(os.path.join(SEED,"bin/mihisk"), 0o755)
 if CTRL:
     subprocess.run(["cp",CTRL,os.path.join(SEED,"bin/mihismc")])
     os.chmod(os.path.join(SEED,"bin/mihismc"), 0o755)
@@ -106,7 +120,7 @@ except FileNotFoundError: pass
 p("built mihi-agnos-verify image:", IMG)
 
 qemu = subprocess.Popen([
-    "qemu-system-x86_64","-machine","q35","-m","512M","-enable-kvm","-cpu","host",
+    "qemu-system-x86_64","-machine","q35","-m","512M","-enable-kvm","-cpu",CPU,
     "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
     "-drive", f"if=pflash,format=raw,file={WORK}/vars.fd",
     "-drive", f"file={IMG},format=raw,if=none,id=disk0",
@@ -166,7 +180,7 @@ try:
                 seg = ""
                 while time.time() < deadline:
                     seg = ser()[m:]
-                    if "probe ok" in seg or "probe: " in seg or "distro:" in seg: break
+                    if "probe ok" in seg or "smoke ok" in seg or "run: exit" in seg: break
                     time.sleep(0.5)
                 return seg
             for _ in range(40):
@@ -185,8 +199,16 @@ try:
     if seg is None:
         p("FAIL: could not type the mihi command cleanly over sendkey (6 tries)")
         s.sendall(b"quit\n"); sys.exit(1)
-    p("======== mihi smoke (this tree) on agnos ========")
+    p("======== agnos_probe (this tree) on agnos ========")
     p(seg if seg.strip() else "(empty / wedged)")
+    p("=================================================")
+
+    smoke_seg = run_cmd("run /bin/mihisk", "mihisk")
+    if smoke_seg is None:
+        p("FAIL: could not type the smoke command cleanly over sendkey (6 tries)")
+        s.sendall(b"quit\n"); sys.exit(1)
+    p("======== smoke (this tree) on agnos ========")
+    p(smoke_seg if smoke_seg.strip() else "(empty / wedged)")
     p("=================================================")
 
     # --- assertions ---
@@ -218,6 +240,16 @@ try:
     reached_ok = "probe ok" in seg
     kernel_line = "kernel:" in seg and "AGNOS" in seg
     distro_line = "distro:" in seg and "AGNOS" in seg
+    model = None
+    for line in seg.replace("\r", "\n").split("\n"):
+        if line.startswith("model:"): model = line[len("model:"):].strip()
+    ngpu = field(smoke_seg, "gpu cnt:")
+    if NO_BRAND:
+        model_ok = model == "(null)"
+        smoke_ok = "no CPU model" in smoke_seg and "smoke ok" not in smoke_seg
+    else:
+        model_ok = model not in (None, "", "(null)")
+        smoke_ok = "mihi smoke ok" in smoke_seg and ngpu is not None and ngpu >= 0
 
     free_ok = free_b is not None and free_b > 0
     total_ok = total_b is not None and total_b > 0
@@ -231,16 +263,23 @@ try:
     p("uptime s (sysinfo#35 SI_UPTIME) =", uptime_s)
     p("distro reported as AGNOS:", distro_line)
     p("reached 'probe ok':", reached_ok)
+    p("cpu model =", repr(model), "(expected", "null, this CPU has no brand leaves)" if NO_BRAND else "the CPUID brand)")
+    p("gpu count in smoke =", ngpu)
+    p("smoke ended as expected:", smoke_ok)
 
     if not control_failed_as_expected:
         p("mihi-agnos-verify: INCONCLUSIVE — the control arm did NOT fail, so this")
         p("  harness is not measuring the A-5 fix. Rebuild the control from the 1.2.2")
         p("  source and re-run; do not read the main arm as a pass.")
         rc = 2
-    elif sane and reached_ok and kernel_line and distro_line:
-        p("mihi-agnos-verify: PASS — mihi's full probe surface runs on the sovereign")
-        p("  kernel. mem_free now answers from sysinfo#35 §4.4 freeram (A-5); the 1.2.2")
-        p("  control binary fails at the same call in the same boot.")
+    elif sane and reached_ok and kernel_line and distro_line and model_ok and smoke_ok:
+        if NO_BRAND:
+            p("mihi-agnos-verify: PASS — on a CPU without brand leaves mihi reports no")
+            p("  model, and the other non-GPU probes run on the sovereign kernel.")
+        else:
+            p("mihi-agnos-verify: PASS — mihi's full probe surface runs on the sovereign")
+            p("  kernel.")
+        if CTRL: p("  The control binary fails at mem_free in the same boot.")
         rc = 0
     else:
         p("mihi-agnos-verify: FAIL")

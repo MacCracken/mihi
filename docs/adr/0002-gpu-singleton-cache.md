@@ -100,6 +100,16 @@ accelerator topology comes from the boot-info struct at handoff
 (populated once by the bootloader; immutable to userland). The
 process-lifetime singleton is the natural mihi-side mirror.
 
+**Amended 2026-12-24 (1.4.0).** What shipped on AGNOS is a syscall, not
+the boot-info struct: ai-hwaccel 2.6.0 asks the kernel with `gpu_caps`
+(#89), once, and the singleton holds the answer. Its first call has the
+kernel reserve and clear its two blit buffers if nothing has blitted yet,
+so it is not quite a read without effects; the screen does not change.
+On Linux the detection is wider than "pure sysfs reads": it also reads
+procfs, `/dev`, the files that mark a container and, in a Kubernetes pod,
+the pod's namespace file and one environment variable.
+[`docs/sources.md`](../sources.md) Slice E lists them.
+
 ## Consequences
 
 - **Positive** — N+1 sysfs walks collapse to one. Consumer code is
@@ -139,11 +149,26 @@ process-lifetime singleton is the natural mihi-side mirror.
   audit alone because this ADR is where a future reader will look for
   what the singleton costs.
 
+  **Amended 2026-12-24 (1.4.0).** The log-level half of that is gone: mihi
+  no longer changes the level (ai-hwaccel has kept its own threshold since
+  2.5.5). The registry half stands as written.
+
 - **Neutral** — the singleton is allocated via ai-hwaccel's `alloc()`,
   which routes through cyrius's bump allocator. The bump allocator
   has no `free` — every byte allocated during detection lives until
   process exit anyway. "Never freed" is the only correct thing to do
   here.
+
+  **Amended 2026-12-24 (1.4.0): this was wrong, and is repaired.** The
+  bump heap does have a way to take everything back: `alloc_reset()`. And
+  since cyrius 6.7.19 a caller can put every `alloc()` in a scope of its
+  own (`alloc_push`) and reset that. Either way the registry's memory was
+  handed out again while `_mihi_gpu_registry` still pointed at it, and the
+  next `mihi_gpu_*` call crashed. Detection now runs in a scope of mihi's
+  own over the freelist heap, which neither of the two reaches. What is
+  left: `alloc_push` refuses once a thread has started, and inside 16
+  nested scopes. A first gpu probe made there still caches a registry in
+  the caller's memory.
 
 ## Alternatives considered
 
